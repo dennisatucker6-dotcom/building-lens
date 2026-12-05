@@ -67,6 +67,10 @@ a{color:var(--brick)}
 pre,.scroll{overflow-x:auto}
 @media(max-width:760px){.top{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:8px;border-bottom:1px solid var(--rule)}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;color:var(--mut)}.stack td:empty{display:none}}
+.badge.fail{color:var(--brick)}
+.alts{margin:8px 0 0;font-size:14px;color:var(--mut);display:flex;gap:6px;flex-wrap:wrap;align-items:center}.alts button{min-height:36px;font-size:14px;padding:0 10px}
+.links{margin:6px 0 14px;padding-left:20px}.links li{margin:0 0 6px}
+@media(max-width:600px){.tabs{flex-wrap:wrap;overflow:visible}.tabs button{flex:1 1 auto}}
 @media(prefers-reduced-motion:no-preference){.cross{transition:transform .4s}.busy .cross{transform:scale(.8)}}
 </style>
 <script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
@@ -78,6 +82,7 @@ pre,.scroll{overflow-x:auto}
   <p class="mode" id="mode"></p>
   <form id="f"><input id="q" aria-label="NYC address" placeholder="e.g. 63-86 Wetherole St, Queens" autocomplete="off"><button>Look up</button></form>
   <div class="chips" id="samples"></div>
+  <div class="alts" id="alts"></div>
   <div class="top">
     <div>
       <div class="vf" id="vf">
@@ -107,66 +112,116 @@ const GS = 'https://geosearch.planninglabs.nyc/v2/';
 const BORO = {1:'MANHATTAN',2:'BRONX',3:'BROOKLYN',4:'QUEENS',5:'STATEN ISLAND'};
 const DOC = {DEED:'Deed',MTGE:'Mortgage',ASST:'Assignment of mortgage',SAT:'Satisfaction of mortgage','AL&R':'Assignment of leases and rents',AGMT:'Agreement'};
 const TABS = [['own','Owner and deeds'],['tax','Taxes and arrears'],['dob','Permits and construction'],['zon','Zoning and buildable'],['con','Contacts'],['news','News']];
+const MON = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const num = v => { const n = parseFloat(v); return isNaN(n) ? 0 : n; };
 const usd = v => '$' + Math.round(num(v)).toLocaleString('en-US');
 const sqft = v => Math.round(num(v)).toLocaleString('en-US') + ' sq ft';
-const day = v => { if (!v) return ''; const s = String(v); if (/^\d{8}$/.test(s)) return s.slice(4,6)+'/'+s.slice(6)+'/'+s.slice(0,4); if (/^\d\d\/\d\d\/\d{4}$/.test(s)) return s; const d = new Date(s.slice(0,10)+'T12:00:00'); return isNaN(d) ? s : d.toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'}); };
+const day = v => { if (!v) return ''; const s = String(v).trim(); let x, y, m, d;
+  if ((x = /^(\d{4})(\d\d)(\d\d)$/.exec(s))) [, y, m, d] = x; else if ((x = /^(\d\d)\/(\d\d)\/(\d{4})/.exec(s))) [, m, d, y] = x; else if ((x = /^(\d{4})-(\d\d)-(\d\d)/.exec(s))) [, y, m, d] = x; else return s;
+  return MON[+m - 1] ? MON[+m - 1] + ' ' + (+d) + ', ' + y : s; };
 const pad = (n,w) => String(n).padStart(w,'0');
 const q = (ds,p) => OD + ds + '.json?' + Object.entries(p).map(([k,v]) => encodeURIComponent(k)+'='+encodeURIComponent(v)).join('&');
 const idList = ids => ids.filter(i => /^[A-Za-z0-9_]+$/.test(i)).map(i => "'"+i+"'").join(',');
-let state = null, tab = 'own';
+const N = a => a.filter(x => /^\d+$/.test(String(x))).join(',');
+const S = a => a.filter(x => /^\d+$/.test(String(x))).map(x => "'" + x + "'").join(',');
+const NONE = Promise.resolve({ok: true, d: []});
+let state = null, tab = 'own', seq = 0;
 
 async function getJSON(url, ms = 15000) {
   const c = new AbortController(); const t = setTimeout(() => c.abort(), ms);
   try { const r = await fetch(url, {signal: c.signal}); if (!r.ok) throw new Error('HTTP ' + r.status); return await r.json(); }
+  catch (e) { if (e.name === 'AbortError') throw new Error('no answer after ' + Math.round(ms / 1000) + ' seconds'); if (e instanceof TypeError) throw new Error('could not connect'); throw e; }
   finally { clearTimeout(t); }
 }
 async function src(bbl, key, url) {
   if (SNAP) { const d = SNAP.data[bbl]; if (!d) throw new Error('not in snapshot'); return d[key] ?? []; }
   return getJSON(url);
 }
-const settle = p => p.then(d => ({ok: true, d}), e => ({ok: false, d: [], e: String(e.message || e)}));
+const settle = p => p.then(d => ({ok: true, d: Array.isArray(d) ? d : (d || [])}), e => ({ok: false, d: [], e: String(e.message || e)}));
 function parseBBL(b) { const s = String(b).split('.')[0].padStart(10,'0'); return {bbl: s, boro: +s[0], block: +s.slice(1,6), lot: +s.slice(6)}; }
+const dm = (a1, o1, a2, o2) => { const k = Math.PI / 180, x = (o2 - o1) * k * Math.cos((a1 + a2) / 2 * k), y = (a2 - a1) * k; return Math.round(Math.sqrt(x * x + y * y) * 6371008.8); };
 
 async function geocode(text) {
-  const j = await getJSON(GS + 'search?text=' + encodeURIComponent(text) + '&size=1');
-  const f = j.features && j.features[0]; if (!f || !f.properties.addendum?.pad?.bbl) throw new Error('No NYC tax lot found for that address');
-  return {bbl: f.properties.addendum.pad.bbl, label: f.properties.label, lat: f.geometry.coordinates[1], lon: f.geometry.coordinates[0]};
+  const j = await getJSON(GS + 'search?text=' + encodeURIComponent(text) + '&size=6');
+  const seen = new Set(), list = [];
+  for (const f of (j.features || [])) { const bb = f.properties.addendum?.pad?.bbl; if (!bb) continue; const b = parseBBL(bb).bbl; if (seen.has(b)) continue; seen.add(b); list.push({bbl: b, label: f.properties.label}); }
+  if (!list.length) throw new Error('No NYC tax lot found for that address. Try adding the borough, like "Queens".');
+  return list;
 }
-async function reverse(lat, lon) {
-  const j = await getJSON(GS + 'reverse?point.lat=' + lat.toFixed(6) + '&point.lon=' + lon.toFixed(6) + '&size=1');
-  const f = j.features && j.features[0]; if (!f || !f.properties.addendum?.pad?.bbl) throw new Error('No tax lot near that point');
-  return {bbl: f.properties.addendum.pad.bbl, label: f.properties.label, lat: f.geometry.coordinates[1], lon: f.geometry.coordinates[0], dist: f.properties.distance};
+// Lots around a point: PLUTO lot centers in a small box, plus NYC Planning address points, sorted by distance
+async function nearby(lat, lon) {
+  const box = 'latitude::number between ' + (lat - 0.0008).toFixed(6) + ' and ' + (lat + 0.0008).toFixed(6) + ' and longitude::number between ' + (lon - 0.001).toFixed(6) + ' and ' + (lon + 0.001).toFixed(6);
+  const [pl, rv] = await Promise.all([
+    settle(getJSON(q('64uk-42ks', {'$select': 'bbl,address,latitude,longitude', '$where': box, '$limit': 300}))),
+    settle(getJSON(GS + 'reverse?point.lat=' + lat.toFixed(6) + '&point.lon=' + lon.toFixed(6) + '&size=5'))]);
+  const out = new Map();
+  for (const r of pl.d) { if (!r.bbl) continue; const b = parseBBL(r.bbl).bbl, m = dm(lat, lon, num(r.latitude), num(r.longitude)); if (!out.has(b) || out.get(b).m > m) out.set(b, {bbl: b, label: r.address || 'BBL ' + b, m}); }
+  for (const f of ((rv.d && rv.d.features) || [])) { const bb = f.properties.addendum?.pad?.bbl; if (!bb) continue; const b = parseBBL(bb).bbl; if (out.has(b)) out.get(b).label = f.properties.label; else out.set(b, {bbl: b, label: f.properties.label, m: dm(lat, lon, f.geometry.coordinates[1], f.geometry.coordinates[0])}); }
+  const list = [...out.values()].sort((a, b) => a.m - b.m);
+  if (!list.length) throw new Error(pl.ok || rv.ok ? 'no tax lot near that point' : 'could not reach the lot lookup');
+  return list;
+}
+function showAlts(list, title) {
+  $('alts').innerHTML = list.length ? '<span>' + esc(title) + ':</span>' + list.map(a => `<button type="button" class="ghost" data-b="${esc(a.bbl)}" data-l="${esc(a.label)}">${esc(a.label)}${a.m != null ? ' · ' + a.m + ' m' : ''}</button>`).join('') : '';
 }
 
 async function load(bbl, label) {
-  const P = parseBBL(bbl);
+  const my = ++seq, P = parseBBL(bbl);
   document.body.classList.add('busy');
+  state = null; $('tabs').innerHTML = ''; $('panel').innerHTML = '<p class="empty">Loading records...</p>';
   $('lot').innerHTML = '<p class="empty">Pulling records for ' + esc(label || P.bbl) + '...</p>';
-  const L = (k, u) => settle(src(P.bbl, k, u));
-  const where3 = {borough: P.boro, block: P.block, lot: P.lot};
-  const [pluto, legals, charges, assess, lien, dobnow, bis, viol, hpdreg] = await Promise.all([
+  if (innerWidth < 760) $('lot').scrollIntoView({behavior: 'smooth', block: 'start'});
+  const L = (k, u) => u ? settle(src(P.bbl, k, u)) : NONE;
+  // Condominium billing lots (7501-7599) carry no deeds, values or bills; the units do
+  let condo = null;
+  if (!SNAP && P.lot >= 7501 && P.lot <= 7599) {
+    const cm = await L('condo', q('p8u6-a6it', {'$select': 'condo_key,condo_base_bbl,condo_name', condo_billing_bbl: P.bbl, '$limit': 1}));
+    const c0 = cm.d[0];
+    if (c0 && /^\d+$/.test(c0.condo_key)) {
+      const u = await L('units', q('eguu-7ie3', {'$select': 'unit_bbl,unit_designation', condo_key: c0.condo_key, '$limit': 5000}));
+      condo = {name: c0.condo_name || '', base: parseBBL(c0.condo_base_bbl || P.bbl), units: u.d.filter(r => r.unit_bbl).map(r => ({...parseBBL(r.unit_bbl), unit: r.unit_designation})), ok: u.ok, e: u.e};
+    } else condo = {name: '', base: P, units: [], ok: false, e: cm.e || 'this lot is not in the city condo map'};
+    if (my !== seq) return;
+  }
+  const units = condo ? condo.units.filter(u => u.boro === P.boro && u.block === P.block).slice(0, 300) : [];
+  const lots = condo ? [...new Set([P.lot, condo.base.lot])] : [P.lot];
+  const parids = condo ? units.map(u => u.bbl) : [P.bbl];
+  const allLots = [...lots, ...units.map(u => u.lot)];
+  const bq = {borough: P.boro, block: P.block};
+  const [pluto, legals, charges, assess0, lien, dobnow, bis, viol, hpdreg] = await Promise.all([
     L('pluto', q('64uk-42ks', {bbl: P.bbl})),
-    L('legals', q('8h5j-fqxa', {'$select': 'document_id', ...where3, '$limit': 500})),
-    L('charges', q('scjx-j6np', {'$select': 'code,due_date,sum_liab,sum_coll,sum_int,sum_bal,extractdt', parid: P.bbl, '$order': 'extractdt DESC', '$limit': 400})),
-    L('assess', q('8y4t-faws', {'$select': 'year,period,curmkttot,curacttot,curtxbtot,curtaxclass,bldg_class,owner', parid: P.bbl, '$order': 'year DESC,period DESC', '$limit': 1})),
-    L('lien', q('9rz4-mjek', {'$select': 'month,cycle,water_debt_only', ...where3, '$order': 'month DESC', '$limit': 12})),
-    L('dobnow', q('rbx6-tga4', {'$select': 'job_filing_number,work_type,permit_status,approved_date,issued_date,expired_date,job_description,estimated_job_costs,owner_business_name,owner_name,applicant_business_name', bbl: P.bbl, '$limit': 100})),
-    L('bis', q('ipu4-2q9a', {'$select': 'job__,job_type,permit_status,issuance_date,owner_s_business_name,permittee_s_business_name,permittee_s_phone__', borough: BORO[P.boro], block: pad(P.block,5), lot: pad(P.lot,5), '$order': 'dobrundate DESC', '$limit': 50})),
-    L('viol', q('3h2n-5cm9', {'$select': 'issue_date,violation_type,violation_category,description', boro: P.boro, '$where': "block in('"+P.block+"','"+pad(P.block,5)+"') AND lot in('"+P.lot+"','"+pad(P.lot,5)+"','"+pad(P.lot,4)+"')", '$order': 'issue_date DESC', '$limit': 50})),
-    L('hpdreg', q('tesw-yqqr', {'$select': 'registrationid,lastregistrationdate,registrationenddate', boroid: P.boro, block: P.block, lot: P.lot, '$order': 'lastregistrationdate DESC', '$limit': 1}))
+    L('legals', condo ? (units.length ? q('8h5j-fqxa', {'$select': 'document_id,lot', ...bq, '$where': 'lot in(' + N(units.map(u => u.lot)) + ") AND document_id < 'A'", '$order': 'document_id DESC', '$limit': 600}) : null) : q('8h5j-fqxa', {'$select': 'document_id,lot', ...bq, lot: P.lot, '$limit': 1000})),
+    L('charges', parids.length ? q('scjx-j6np', {'$select': 'parid,code,due_date,sum_liab,sum_coll,sum_int,sum_bal,extractdt', '$where': 'parid in(' + S(parids) + ')' + (condo ? ' AND sum_bal::number > 0' : ''), '$order': 'extractdt DESC', '$limit': condo ? 5000 : 400}) : null),
+    L('assess', parids.length ? q('8y4t-faws', {'$select': 'parid,year,period,curmkttot,curacttot,curtxbtot,curtaxclass,bldg_class,owner', '$where': 'parid in(' + S(parids) + ')', '$order': 'year DESC,period DESC', '$limit': condo ? parids.length * 4 : 1}) : null),
+    L('lien', q('9rz4-mjek', {'$select': 'month,cycle,water_debt_only,lot', ...bq, '$where': 'lot in(' + N(allLots) + ')', '$order': 'month DESC', '$limit': 12})),
+    L('dobnow', q('rbx6-tga4', {'$select': 'job_filing_number,work_type,permit_status,approved_date,issued_date,expired_date,job_description,estimated_job_costs,owner_business_name,owner_name,applicant_business_name', '$where': 'bbl in(' + S(lots.map(l => P.boro + pad(P.block, 5) + pad(l, 4))) + ')', '$limit': 100})),
+    L('bis', q('ipu4-2q9a', {'$select': 'job__,job_type,permit_status,issuance_date,owner_s_business_name,permittee_s_business_name,permittee_s_phone__', borough: BORO[P.boro], block: pad(P.block, 5), '$where': 'lot in(' + S(lots.map(l => pad(l, 5))) + ')', '$order': 'dobrundate DESC', '$limit': 50})),
+    L('viol', q('3h2n-5cm9', {'$select': 'issue_date,violation_type,violation_category,description', boro: P.boro, '$where': "block in('" + P.block + "','" + pad(P.block, 5) + "') AND lot in(" + S(lots.flatMap(l => [String(l), pad(l, 5), pad(l, 4)])) + ')', '$order': 'issue_date DESC', '$limit': 50})),
+    L('hpdreg', q('tesw-yqqr', {'$select': 'registrationid,lastregistrationdate,registrationenddate', boroid: P.boro, block: P.block, '$where': 'lot in(' + N(lots) + ')', '$order': 'lastregistrationdate DESC', '$limit': 1}))
   ]);
-  const ids = legals.d.map(r => r.document_id).slice(0, 150);
-  const master = ids.length ? await L('master', q('bnx9-e6tj', {'$select': 'document_id,doc_type,document_date,document_amt,recorded_datetime', '$where': 'document_id in(' + idList(ids) + ')', '$limit': 500})) : {ok: legals.ok, d: []};
+  if (my !== seq) return;
+  // Newest recorded documents first (ACRIS ids starting with a year), old FT_ ids after
+  const docLot = new Map(legals.d.map(r => [r.document_id, +r.lot]));
+  const ids = [...docLot.keys()].sort((a, b) => (/^\d/.test(b) - /^\d/.test(a)) || b.localeCompare(a)).slice(0, 150);
+  const master = ids.length ? await L('master', q('bnx9-e6tj', {'$select': 'document_id,doc_type,document_date,document_amt,recorded_datetime', '$where': 'document_id in(' + idList(ids) + ')', '$limit': 500})) : {ok: legals.ok, e: legals.e, d: []};
   master.d.sort((a, b) => String(b.document_date || b.recorded_datetime || '').localeCompare(String(a.document_date || a.recorded_datetime || '')));
   const topIds = master.d.filter(r => DOC[r.doc_type]).slice(0, 12).map(r => r.document_id);
   const parties = topIds.length ? await L('parties', q('636b-3b5g', {'$select': 'document_id,party_type,name,address_1,city,state', '$where': 'document_id in(' + idList(topIds) + ')', '$limit': 200})) : {ok: true, d: []};
   const regId = hpdreg.d[0]?.registrationid;
-  const hpdcontacts = regId ? await L('hpdcontacts', q('feu5-w2e2', {'$select': 'type,corporationname,firstname,lastname,businesscity,businessstate', registrationid: regId})) : {ok: true, d: []};
+  const hpdcontacts = regId && /^\d+$/.test(regId) ? await L('hpdcontacts', q('feu5-w2e2', {'$select': 'type,corporationname,firstname,lastname,businesscity,businessstate', registrationid: regId})) : {ok: true, d: []};
+  if (my !== seq) return;
+  let assess = assess0;
+  if (condo && assess0.d.length) {
+    const seenP = new Set(), latest = [];
+    for (const r of assess0.d) { if (seenP.has(r.parid)) continue; seenP.add(r.parid); latest.push(r); }
+    const y = latest[0].year, cur = latest.filter(r => r.year === y), sum = k => cur.reduce((t, r) => t + num(r[k]), 0);
+    assess = {...assess0, d: [{year: y, curmkttot: sum('curmkttot'), curacttot: sum('curacttot'), curtxbtot: sum('curtxbtot'), curtaxclass: cur[0].curtaxclass, owner: '', n: cur.length}]};
+  }
   const p = pluto.d[0] || {};
-  state = {P, label: label || p.address || P.bbl, p, pluto, legals, master, parties, charges, assess, lien, dobnow, bis, viol, hpdreg, hpdcontacts, news: null};
+  const unitByLot = new Map(units.map(u => [u.lot, u.unit]));
+  state = {P, label: label || p.address || P.bbl, p, pluto, legals, master, parties, charges, assess, lien, dobnow, bis, viol, hpdreg, hpdcontacts, news: null, condo, units, docLot, unitByLot};
   document.body.classList.remove('busy');
   renderLot(); renderTabs(); renderPanel(); loadNews();
 }
@@ -185,17 +240,22 @@ function zoning(p) {
 }
 const activeViol = s => s.viol.d.filter(v => /ACTIVE/.test(v.violation_category || '')).length;
 const lastDeed = s => s.master.d.find(r => r.doc_type === 'DEED');
+const unitOf = (s, id) => s.condo ? (s.unitByLot.get(s.docLot.get(id)) || '') : '';
 
 function renderLot() {
-  const s = state, p = s.p, P = s.P, t = taxSummary(s), z = zoning(p), d = lastDeed(s);
+  const s = state, p = s.p, P = s.P, t = taxSummary(s), z = zoning(p), d = lastDeed(s), c = s.condo;
   if (!s.pluto.ok && !s.pluto.d.length) { $('lot').innerHTML = '<p class="err">Could not reach PLUTO: ' + esc(s.pluto.e) + '</p>'; return; }
+  const condoLine = c ? (c.units.length
+      ? `<p class="note" style="margin:0 0 12px"><b>Condominium${c.name ? ' (' + esc(c.name) + ')' : ''}, ${c.units.length} unit lots.</b> This is the building's billing lot, so deeds, values and tax bills below are pulled from the units${s.units.length < c.units.length ? ' (first ' + s.units.length + ' units only)' : ''}.</p>`
+      : `<p class="err" style="margin:0 0 12px">This is a condominium billing lot, but the unit list did not load (${esc(c.e)}). Deeds, values and taxes sit on the units, so the figures below are incomplete.</p>`) : '';
+  const deedTxt = d ? esc(day(d.document_date)) + ', ' + usd(d.document_amt) + (c && unitOf(s, d.document_id) ? ' (unit ' + esc(unitOf(s, d.document_id)) + ')' : '') : (s.master.ok ? 'None on file' : 'Not loaded');
   $('lot').innerHTML = `<p class="addr">${esc(s.label)}</p>
-  <p class="bbl">BBL ${esc(P.bbl)} · ${esc(BORO[P.boro])} block ${P.block}, lot ${P.lot}${p.zonedist1 ? ' · ' + esc(p.zonedist1) : ''}</p>
+  <p class="bbl">BBL ${esc(P.bbl)} · ${esc(BORO[P.boro])} block ${P.block}, lot ${P.lot}${p.zonedist1 ? ' · ' + esc(p.zonedist1) : ''}</p>${condoLine}
   <div class="facts">
     <div class="fact"><b>Owner of record (PLUTO)</b><span>${esc(p.ownername || 'Unknown')}</span></div>
-    <div class="fact"><b>Last deed</b><span>${d ? esc(day(d.document_date)) + ', ' + usd(d.document_amt) : 'None on file'}</span></div>
-    <div class="fact"><b>Past-due city charges</b><span class="${t.past > 0 ? 'flag' : 'good'}">${t.rows.length ? usd(t.past) : 'None listed'}</span></div>
-    <div class="fact"><b>Open DOB violations</b><span class="${activeViol(s) ? 'flag' : 'good'}">${activeViol(s)}</span></div>
+    <div class="fact"><b>${c ? 'Last unit sale' : 'Last deed'}</b><span>${deedTxt}</span></div>
+    <div class="fact"><b>Past-due city charges${c ? ', all units' : ''}</b><span class="${t.past > 0 ? 'flag' : 'good'}">${s.charges.ok ? (t.rows.length ? usd(t.past) : 'None listed') : 'Not loaded'}</span></div>
+    <div class="fact"><b>Open DOB violations</b><span class="${activeViol(s) ? 'flag' : 'good'}">${s.viol.ok ? activeViol(s) : 'Not loaded'}</span></div>
     <div class="fact"><b>Lot / built</b><span>${sqft(p.lotarea)} / ${sqft(p.bldgarea)}</span></div>
     <div class="fact"><b>Unused floor area (rough)</b><span>${sqft(z.left)}</span></div>
   </div>
@@ -205,9 +265,11 @@ function renderLot() {
 function renderTabs() {
   $('tabs').innerHTML = TABS.map(([k, n]) => `<button role="tab" id="t-${k}" aria-selected="${k === tab}" data-k="${k}">${n}</button>`).join('');
 }
-const badge = kind => SNAP ? (kind === 'mock' ? '<span class="badge mock">Mocked</span>' : `<span class="badge snap">Captured ${esc(SNAP.capturedOn)}</span>`) : (kind === 'mock' ? '<span class="badge mock">Mocked</span>' : '<span class="badge live">Live</span>');
+const badge = (kind, rs = []) => kind === 'mock' ? '<span class="badge mock">Mocked</span>'
+  : SNAP ? `<span class="badge snap">Captured ${esc(SNAP.capturedOn)}</span>`
+  : rs.some(r => r && !r.ok) ? (rs.every(r => r && !r.ok) ? '<span class="badge fail">Failed</span>' : '<span class="badge fail">Partly loaded</span>') : '<span class="badge live">Live</span>';
 const errLine = r => r.ok ? '' : '<p class="err">This source did not answer: ' + esc(r.e) + '</p>';
-const tbl = (heads, rows, nums = []) => rows.length ? `<div class="scroll"><table class="stack"><thead><tr>${heads.map((h, i) => `<th class="${nums.includes(i) ? 'n' : ''}">${h}</th>`).join('')}</tr></thead><tbody>${rows.map(r => '<tr>' + r.map((c, i) => `<td class="${nums.includes(i) ? 'n' : ''}">${c}</td>`).join('') + '</tr>').join('')}</tbody></table></div>` : '<p class="empty">Nothing on file.</p>';
+const tbl = (heads, rows, nums = [], stack = true) => rows.length ? `<div class="scroll"><table class="${stack ? 'stack' : ''}"><thead><tr>${heads.map((h, i) => `<th class="${nums.includes(i) ? 'n' : ''}">${h}</th>`).join('')}</tr></thead><tbody>${rows.map(r => '<tr>' + r.map((c, i) => `<td class="${nums.includes(i) ? 'n' : ''}">${c}</td>`).join('') + '</tr>').join('')}</tbody></table></div>` : '<p class="empty">Nothing on file.</p>';
 
 const PANELS = {
   own(s) {
@@ -215,36 +277,40 @@ const PANELS = {
     const rows = s.master.d.filter(r => DOC[r.doc_type]).slice(0, 12).map(r => {
       const ps = pt(r.document_id);
       const who = t => ps.filter(x => x.party_type === t).map(x => esc(x.name)).join('<br>');
-      return [esc(day(r.document_date || r.recorded_datetime)), esc(DOC[r.doc_type]), num(r.document_amt) ? usd(r.document_amt) : '', who('1'), who('2')];
+      const row = [esc(day(r.document_date || r.recorded_datetime)), esc(DOC[r.doc_type]), num(r.document_amt) ? usd(r.document_amt) : '', who('1'), who('2')];
+      return s.condo ? [row[0], esc(unitOf(s, r.document_id)), ...row.slice(1)] : row;
     });
+    const heads = ['Date', 'Document', 'Amount', 'From (seller, borrower)', 'To (buyer, lender)'];
     const other = s.master.d.length - rows.length;
-    const app = s.p.appbbl && parseBBL(s.p.appbbl).bbl !== s.P.bbl ? `<p class="note">PLUTO says this lot was created on ${esc(day(s.p.appdate))} from lot ${parseBBL(s.p.appbbl).lot}, so older deeds may sit on that lot number.</p>` : '';
-    return `<p class="src">${badge()} ACRIS legals, master and parties (Dept. of Finance), PLUTO ${esc(s.p.version || '')}</p>${errLine(s.legals)}${errLine(s.master)}
+    const app = s.p.appbbl && parseBBL(s.p.appbbl).bbl !== s.P.bbl && !s.condo ? `<p class="note">PLUTO says this lot was created on ${esc(day(s.p.appdate))} from lot ${parseBBL(s.p.appbbl).lot}, so older deeds may sit on that lot number.</p>` : '';
+    return `<p class="src">${badge('live', [s.legals, s.master, s.parties])} ACRIS legals, master and parties (Dept. of Finance), PLUTO ${esc(s.p.version || '')}</p>${errLine(s.legals)}${errLine(s.master)}${errLine(s.parties)}
+    ${s.condo ? `<p class="note">Most recent recorded documents across the condo's units, newest first.</p>` : ''}
     <p>Owner of record: <b>${esc(s.p.ownername || 'Unknown')}</b>.${s.assess.d[0]?.owner && s.assess.d[0].owner !== s.p.ownername ? ' The assessment roll lists <b>' + esc(s.assess.d[0].owner) + '</b>.' : ''}</p>
-    ${tbl(['Date', 'Document', 'Amount', 'From (seller, borrower)', 'To (buyer, lender)'], rows, [2])}
-    ${other > 0 ? `<p class="note">${other} more recorded documents (tax forms, declarations and similar) are on this lot.</p>` : ''}${app}`;
+    ${tbl(s.condo ? ['Date', 'Unit', ...heads.slice(1)] : heads, rows, [s.condo ? 3 : 2])}
+    ${other > 0 ? `<p class="note">${other} more recorded documents (tax forms, declarations and similar) ${s.condo ? 'were found on the units' : 'are on this lot'}.</p>` : ''}${app}`;
   },
   tax(s) {
-    const t = taxSummary(s), a = s.assess.d[0];
-    return `<p class="src">${badge()} DOF property charges${t.asOf ? ' as of ' + esc(day(t.asOf)) : ''}, DOF assessment roll, tax lien sale lists</p>${errLine(s.charges)}${errLine(s.assess)}
-    ${a ? `<p>FY${esc(a.year)} market value <b>${usd(a.curmkttot)}</b>, assessed ${usd(a.curacttot)}, taxable ${usd(a.curtxbtot)}, tax class ${esc(a.curtaxclass)}.</p>` : ''}
-    ${t.rows.length ? `<p>Past due: <b class="${t.past ? 'flag' : 'good'}">${usd(t.past)}</b>. Total open balance including bills not yet due: ${usd(t.total)}.</p>` : '<p class="empty">No open charges listed (city-owned and exempt lots usually show none).</p>'}
-    ${tbl(['Due', 'Code', 'Billed', 'Paid', 'Interest', 'Open'], t.rows.filter(r => num(r.sum_bal) > 0).map(r => [esc(day(r.due_date)), esc(r.code), usd(r.sum_liab), usd(r.sum_coll), usd(r.sum_int), usd(r.sum_bal)]), [2, 3, 4, 5])}
+    const t = taxSummary(s), a = s.assess.d[0], c = s.condo;
+    return `<p class="src">${badge('live', [s.charges, s.assess, s.lien])} DOF property charges${t.asOf ? ' as of ' + esc(day(t.asOf)) : ''}, DOF assessment roll, tax lien sale lists</p>${errLine(s.charges)}${errLine(s.assess)}${errLine(s.lien)}
+    ${c ? `<p class="note">Condo: figures are summed across ${a?.n ? a.n : s.units.length} unit lots.</p>` : ''}
+    ${a ? `<p>FY${esc(a.year)} market value <b>${usd(a.curmkttot)}</b>, assessed ${usd(a.curacttot)}, taxable ${usd(a.curtxbtot)}, tax class ${esc(a.curtaxclass)}.</p>` : (s.assess.ok ? '<p class="empty">No assessment on file for this lot.</p>' : '')}
+    ${t.rows.length ? `<p>Past due: <b class="${t.past ? 'flag' : 'good'}">${usd(t.past)}</b>. Total open balance including bills not yet due: ${usd(t.total)}.</p>` : (s.charges.ok ? '<p class="empty">No open charges listed (city-owned and exempt lots usually show none).</p>' : '')}
+    ${tbl(c ? ['Due', 'Unit', 'Code', 'Billed', 'Paid', 'Interest', 'Open'] : ['Due', 'Code', 'Billed', 'Paid', 'Interest', 'Open'], t.rows.filter(r => num(r.sum_bal) > 0).slice(0, 40).map(r => { const row = [esc(day(r.due_date)), esc(r.code), usd(r.sum_liab), usd(r.sum_coll), usd(r.sum_int), usd(r.sum_bal)]; return c ? [row[0], esc(s.unitByLot.get(parseBBL(r.parid).lot) || ''), ...row.slice(1)] : row; }), c ? [3, 4, 5, 6] : [2, 3, 4, 5])}
     <p class="note">Codes are DOF's own; CHG is the property tax line. A lot can owe water and sewer charges too, which are billed separately.</p>
     <h2>Tax lien sale list</h2>${tbl(['Month', 'Notice', 'Water debt only'], s.lien.d.map(r => [esc(day(r.month)), esc(r.cycle), esc(r.water_debt_only)]))}`;
   },
   dob(s) {
     const seen = new Set(), now = s.dobnow.d.slice().sort((a, b) => String(b.issued_date || '').localeCompare(String(a.issued_date || ''))).filter(r => { const k = r.job_filing_number + r.work_type; if (seen.has(k)) return false; seen.add(k); return true; });
     const bseen = new Set(), bis = s.bis.d.filter(r => { if (bseen.has(r.job__)) return false; bseen.add(r.job__); return true; });
-    return `<p class="src">${badge()} DOB NOW approved permits, DOB BIS permits, DOB violations</p>${errLine(s.dobnow)}${errLine(s.viol)}
-    <h2>Permits (DOB NOW)</h2>${tbl(['Issued', 'Work', 'Status', 'Cost', 'Description', 'Owner on filing'], now.slice(0, 15).map(r => [esc(day(r.issued_date)), esc(r.work_type), esc(r.permit_status), r.estimated_job_costs ? usd(r.estimated_job_costs) : '', esc(String(r.job_description || '').slice(0, 140)), esc(r.owner_business_name)]), [3])}
-    <h2>Older permits (BIS)</h2>${tbl(['Job', 'Type', 'Status', 'Last issued', 'Owner on filing'], bis.slice(0, 8).map(r => [esc(r.job__), esc(r.job_type), esc(r.permit_status), esc(r.issuance_date), esc(r.owner_s_business_name)]))}
+    return `<p class="src">${badge('live', [s.dobnow, s.bis, s.viol])} DOB NOW approved permits, DOB BIS permits, DOB violations</p>${errLine(s.dobnow)}${errLine(s.bis)}${errLine(s.viol)}
+    <h2>Permits (DOB NOW)</h2>${tbl(['Issued', 'Work', 'Status', 'Cost', 'Description', 'Owner on filing'], now.slice(0, 15).map(r => [esc(day(r.issued_date)), esc(r.work_type), esc(r.permit_status), num(r.estimated_job_costs) ? usd(r.estimated_job_costs) : '', esc(String(r.job_description || '').slice(0, 140)), esc(r.owner_business_name)]), [3])}
+    <h2>Older permits (BIS)</h2>${tbl(['Job', 'Type', 'Status', 'Last issued', 'Owner on filing'], bis.slice(0, 8).map(r => [esc(r.job__), esc(r.job_type), esc(r.permit_status), esc(day(r.issuance_date)), esc(r.owner_s_business_name)]))}
     <h2>Violations</h2><p>${activeViol(s)} active of ${s.viol.d.length} shown.</p>${tbl(['Issued', 'Category', 'Description'], s.viol.d.slice(0, 12).map(r => [esc(day(r.issue_date)), esc(r.violation_category), esc(r.description || r.violation_type)]))}`;
   },
   zon(s) {
     const p = s.p, z = zoning(p), P = s.P;
     const zola = `https://zola.planning.nyc.gov/l/lot/${P.boro}/${P.block}/${P.lot}`;
-    return `<p class="src">${badge()} PLUTO ${esc(p.version || '')} (Dept. of City Planning)</p>
+    return `<p class="src">${badge('live', [s.pluto])} PLUTO ${esc(p.version || '')} (Dept. of City Planning)</p>${errLine(s.pluto)}
     <p>Zoning <b>${esc([p.zonedist1, p.zonedist2].filter(Boolean).join(' / ') || 'n/a')}</b>${p.spdist1 ? ', special district ' + esc(p.spdist1) : ''}${p.overlay1 ? ', overlay ' + esc(p.overlay1) : ''}${p.landmark ? ', <span class="flag">' + esc(p.landmark) + '</span>' : ''}${p.splitzone ? ', split zone' : ''}.</p>
     ${tbl(['Measure', 'Value'], [
       ['Lot area', sqft(p.lotarea)], ['Frontage x depth', esc(num(p.lotfront).toFixed(0) + ' x ' + num(p.lotdepth).toFixed(0) + ' ft')],
@@ -253,33 +319,38 @@ const PANELS = {
       ['Residential FAR with affordable housing bonus', num(p.affresfar) ? num(p.affresfar).toFixed(2) : 'n/a'],
       ['As-of-right floor area, residential or commercial (lot x larger FAR)', sqft(z.allowed)], ['Residential with affordable housing bonus', z.uap ? sqft(z.uap) : 'n/a'],
       ['Community facility use (school, clinic, house of worship)', sqft(z.fac)],
-      ['Unused floor area, as of right (rough)', '<b>' + sqft(z.left) + '</b>']], [1])}
+      ['Unused floor area, as of right (rough)', '<b>' + sqft(z.left) + '</b>']], [1], false)}
     <p class="note">Rough math only: height limits, yards, lot coverage, City of Yes rules and the special district can cut this. Check the lot on <a href="${zola}" target="_blank" rel="noopener">ZoLa</a> and with a zoning attorney before you bid.</p>`;
   },
   con(s) {
     const d = lastDeed(s), buyers = d ? s.parties.d.filter(x => x.document_id === d.document_id && x.party_type === '2') : [];
-    const owners = [...new Map(s.dobnow.d.filter(r => r.owner_business_name).map(r => [r.owner_business_name + r.owner_name, r])).values()];
-    const gcs = [...new Map(s.bis.d.filter(r => r.permittee_s_business_name).map(r => [r.permittee_s_business_name, r])).values()];
+    const key = (...a) => a.map(x => String(x || '').trim().toUpperCase().replace(/\s+/g, ' ')).join('|');
+    const owners = [...new Map(s.dobnow.d.filter(r => r.owner_business_name || r.owner_name).map(r => [key(r.owner_business_name, r.owner_name), r])).values()];
+    const gcs = [...new Map(s.bis.d.filter(r => r.permittee_s_business_name).map(r => [key(r.permittee_s_business_name), r])).values()];
     const reg = s.hpdreg.d[0];
-    return `<p class="src">${badge()} ACRIS parties, DOB permit filings, HPD registration contacts</p>
-    <h2>Mailing address on the last deed</h2>${tbl(['Buyer', 'Address'], buyers.map(b => [esc(b.name), esc([b.address_1, b.city, b.state].filter(Boolean).join(', '))]))}
-    <h2>Owner names on DOB filings</h2>${tbl(['Company', 'Person signing', 'Contractor'], owners.slice(0, 6).map(r => [esc(r.owner_business_name), esc(r.owner_name), esc(r.applicant_business_name)]))}
+    return `<p class="src">${badge('live', [s.parties, s.dobnow, s.bis, s.hpdreg, s.hpdcontacts])} ACRIS parties, DOB permit filings, HPD registration contacts</p>${errLine(s.parties)}${errLine(s.dobnow)}${errLine(s.hpdreg)}${errLine(s.hpdcontacts)}
+    <h2>Mailing address on the last ${s.condo ? 'unit ' : ''}deed</h2>${tbl(['Buyer', 'Address'], buyers.map(b => [esc(b.name), esc([b.address_1, b.city, b.state].filter(Boolean).join(', '))]))}
+    <h2>Names on DOB permit filings</h2><p class="note">As typed on each filing. Contractors sometimes fill in their own company as the owner.</p>${tbl(['Owner company', 'Person signing', 'Applicant'], owners.slice(0, 6).map(r => [esc(r.owner_business_name), esc(r.owner_name), esc(r.applicant_business_name)]))}
     ${gcs.length ? '<h2>Contractors on older permits</h2>' + tbl(['Contractor', 'Phone'], gcs.slice(0, 5).map(r => [esc(r.permittee_s_business_name), esc(r.permittee_s_phone__)])) : ''}
-    <h2>HPD registration</h2>${reg ? `<p class="note">Registered ${esc(day(reg.lastregistrationdate))}, expired ${esc(day(reg.registrationenddate))}.${reg.registrationenddate < new Date().toISOString() ? ' <span class="flag">Out of date.</span>' : ''}</p>` : ''}${tbl(['Role', 'Name', 'City'], s.hpdcontacts.d.map(c => [esc(c.type), esc(c.corporationname || [c.firstname, c.lastname].filter(Boolean).join(' ')), esc([c.businesscity, c.businessstate].filter(Boolean).join(', '))]))}
+    <h2>HPD registration</h2>${reg ? `<p class="note">Registered ${esc(day(reg.lastregistrationdate))}, expires ${esc(day(reg.registrationenddate))}.${String(reg.registrationenddate) < new Date().toISOString() ? ' <span class="flag">Out of date.</span>' : ''}</p>` : ''}${tbl(['Role', 'Name', 'City'], s.hpdcontacts.d.map(c => [esc(c.type), esc(c.corporationname || [c.firstname, c.lastname].filter(Boolean).join(' ')), esc([c.businesscity, c.businessstate].filter(Boolean).join(', '))]))}
     <h2>Who is behind the LLC</h2><p>${badge('mock')} The paid step: look the LLC up with the NY Department of State, then run a skip-trace service for a phone and email of the member. Not wired in this prototype.</p>
     <p class="note">Use contact data only for outreach about buying the property, and follow do-not-call and anti-harassment rules (NYC treats repeated unwanted offers to some owners as harassment).</p>`;
   },
   news(s) {
     const owner = /^(NYC |NEW YORK CITY|CITY OF NEW YORK)/.test(s.p.ownername || '') ? '' : (s.p.ownername || '');
-    const addr = s.p.address || s.label;
-    const gq = encodeURIComponent('"' + addr + '"' + (owner ? ' OR "' + owner + '"' : ''));
-    const links = `<p class="note">Search more: <a href="https://news.google.com/search?q=${gq}" target="_blank" rel="noopener">Google News for the address${owner ? ' and owner' : ''}</a>.</p>`;
+    const addr = (s.p.address || s.label).replace(/"/g, '');
+    const gn = t => 'https://news.google.com/search?q=' + encodeURIComponent('"' + t + '"');
+    const site = (dom, t) => 'https://www.google.com/search?q=' + encodeURIComponent('site:' + dom + ' "' + t + '"');
+    const links = `<h2>Search the news yourself</h2><ul class="links">
+      <li><a href="${gn(addr)}" target="_blank" rel="noopener">Google News for "${esc(addr)}"</a></li>
+      ${owner ? `<li><a href="${gn(owner.replace(/"/g, ''))}" target="_blank" rel="noopener">Google News for the owner, ${esc(owner)}</a></li>` : ''}
+      <li><a href="${site('newyorkyimby.com', addr)}" target="_blank" rel="noopener">New York YIMBY</a> · <a href="${site('therealdeal.com', addr)}" target="_blank" rel="noopener">The Real Deal</a> · <a href="${site('patch.com', addr)}" target="_blank" rel="noopener">Patch</a> · <a href="${site('thecity.nyc', addr)}" target="_blank" rel="noopener">THE CITY</a></li></ul>`;
     if (SNAP) return `<p class="src"><span class="badge snap">Curated ${esc(SNAP.capturedOn)}</span> Web search by address, owner and project name; each item read and summarized</p>
       <ul class="news">${(SNAP.data[s.P.bbl].news || []).map(n => `<li><a href="${esc(n.url)}" target="_blank" rel="noopener">${esc(n.title)}</a><br><small>${esc(n.outlet)} · ${esc(n.date)}</small><br>${esc(n.note)}</li>`).join('') || '<li class="empty">No coverage found.</li>'}</ul>${links}`;
-    const n = s.news;
-    if (!n) return '<p class="src"><span class="badge live">Live</span> GDELT news search</p><p class="empty">Searching news...</p>' + links;
-    if (!n.ok) return `<p class="src"><span class="badge live">Live</span> GDELT news search</p><p class="err">The free news index did not answer (${esc(n.e)}). It often times out; a paid news API fixes this.</p>` + links;
-    return `<p class="src"><span class="badge live">Live</span> GDELT news search, last 3 months</p><ul class="news">${n.d.map(a => `<li><a href="${esc(/^https:\/\//.test(a.url) ? a.url : '#')}" target="_blank" rel="noopener">${esc(a.title)}</a><br><small>${esc(a.domain)} · ${esc(day(String(a.seendate || '').slice(0, 8)))}</small></li>`).join('') || '<li class="empty">No articles in the last 3 months.</li>'}</ul>${links}`;
+    const n = s.news, head = ok => `<p class="src">${ok === false ? '<span class="badge fail">Failed</span>' : '<span class="badge live">Live</span>'} GDELT free news index, last 3 months</p>`;
+    if (!n) return head() + '<p class="empty">Searching the news index...</p>' + links;
+    if (!n.ok) return head(false) + `<p class="err">The free news index did not answer (${esc(n.e)}). It is often down, so use the searches below.</p><p><button type="button" class="ghost" id="newsRetry">Try the index again</button></p>` + links;
+    return head(true) + `<ul class="news">${n.d.map(a => `<li><a href="${esc(/^https:\/\//.test(a.url) ? a.url : '#')}" target="_blank" rel="noopener">${esc(a.title)}</a><br><small>${esc(a.domain)} · ${esc(day(String(a.seendate || '').slice(0, 8)))}</small></li>`).join('') || '<li class="empty">No articles in the last 3 months.</li>'}</ul>${links}`;
   }
 };
 async function loadNews() {
@@ -287,15 +358,17 @@ async function loadNews() {
   const s = state, owner = /^(NYC |NEW YORK CITY|CITY OF NEW YORK)/.test(s.p.ownername || '') ? '' : (s.p.ownername || '');
   const terms = ['"' + (s.p.address || s.label).replace(/"/g, '') + '"']; if (owner) terms.push('"' + owner.replace(/"/g, '') + '"');
   const query = terms.length > 1 ? '(' + terms.join(' OR ') + ')' : terms[0];
-  const r = await settle(getJSON('https://api.gdeltproject.org/api/v2/doc/doc?query=' + encodeURIComponent(query) + '&mode=artlist&format=json&maxrecords=20&sort=datedesc', 9000));
+  const r = await settle(getJSON('https://api.gdeltproject.org/api/v2/doc/doc?query=' + encodeURIComponent(query) + '&mode=artlist&format=json&maxrecords=20&sort=datedesc', 12000));
   if (state !== s) return;
-  s.news = {ok: r.ok, e: r.e, d: (r.d && r.d.articles) || []};
+  s.news = {ok: r.ok, e: r.e, d: (r.ok && !Array.isArray(r.d) && r.d.articles) || []};
   if (tab === 'news') renderPanel();
 }
 function renderPanel() { if (state) $('panel').innerHTML = PANELS[tab](state); }
 
 $('tabs').addEventListener('click', e => { const b = e.target.closest('button[data-k]'); if (!b) return; tab = b.dataset.k; renderTabs(); renderPanel(); });
 $('tabs').addEventListener('keydown', e => { if (!/Arrow(Left|Right)/.test(e.key)) return; const i = TABS.findIndex(t => t[0] === tab), n = (i + (e.key === 'ArrowRight' ? 1 : TABS.length - 1)) % TABS.length; tab = TABS[n][0]; renderTabs(); renderPanel(); $('t-' + tab).focus(); });
+$('panel').addEventListener('click', e => { if (e.target.id === 'newsRetry' && state) { state.news = null; renderPanel(); loadNews(); } });
+$('alts').addEventListener('click', e => { const b = e.target.closest('button[data-b]'); if (b) load(b.dataset.b, b.dataset.l); });
 
 $('f').addEventListener('submit', async e => {
   e.preventDefault(); const text = $('q').value.trim(); if (!text) return;
@@ -304,47 +377,66 @@ $('f').addEventListener('submit', async e => {
     if (hit) return load(hit.bbl, hit.label);
     $('lot').innerHTML = '<p class="err">This snapshot holds two lots. Open the live version to look up any NYC address.</p>'; return;
   }
-  try { const g = await geocode(text); load(g.bbl, g.label); } catch (err) { $('lot').innerHTML = '<p class="err">' + esc(err.message) + '</p>'; }
+  const my = ++seq; showAlts([], '');
+  state = null; $('tabs').innerHTML = ''; $('panel').innerHTML = '<p class="empty">Results show here.</p>';
+  $('lot').innerHTML = '<p class="empty">Finding ' + esc(text) + '...</p>';
+  try { const list = await geocode(text); if (my !== seq) return; showAlts(list.slice(1, 4), 'Not it? Other matches'); load(list[0].bbl, list[0].label); }
+  catch (err) { if (my === seq) $('lot').innerHTML = '<p class="err">' + esc(err.message) + '</p>'; }
 });
 if (SNAP) $('samples').innerHTML = SNAP.samples.map(x => `<button type="button" class="ghost" data-b="${esc(x.bbl)}">${esc(x.short)}</button>`).join('');
 else $('samples').innerHTML = ['63-86 Wetherole St, Queens', '120 Broadway, Manhattan'].map(x => `<button type="button" class="ghost" data-t="${esc(x)}">${esc(x)}</button>`).join('');
 $('samples').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; if (b.dataset.b) { const x = SNAP.samples.find(y => y.bbl === b.dataset.b); load(x.bbl, x.label); } else { $('q').value = b.dataset.t; $('f').requestSubmit(); } });
 
-// Pointing: GPS fix + compass heading, project a point ahead, reverse-geocode it to a tax lot
-let heading = null;
-function onOrient(e) { if (e.webkitCompassHeading != null) heading = e.webkitCompassHeading; else if ((e.absolute || e.type === 'deviceorientationabsolute') && e.alpha != null) heading = (360 - e.alpha) % 360; if (heading != null) $('hud').textContent = 'Heading ' + Math.round(heading) + '°, aim and tap Identify'; }
+// Pointing: GPS fix + compass heading of the rear camera, project a point ahead, list the lots nearest that point
+let heading = null, uncal = false;
+function rearHeading(a, b, g) { // W3C DeviceOrientation spec: direction the back of the phone faces, clockwise from north
+  const k = Math.PI / 180, cX = Math.cos(b * k), cY = Math.cos(g * k), cZ = Math.cos(a * k), sX = Math.sin(b * k), sY = Math.sin(g * k), sZ = Math.sin(a * k);
+  const Vx = -cZ * sY - sZ * sX * cY, Vy = -sZ * sY + cZ * sX * cY;
+  return (Math.atan2(Vx, Vy) / k + 360) % 360;
+}
+function onOrient(e) {
+  if (e.webkitCompassHeading != null) { uncal = e.webkitCompassAccuracy != null && e.webkitCompassAccuracy < 0; heading = uncal ? null : e.webkitCompassHeading; }
+  else if ((e.absolute || e.type === 'deviceorientationabsolute') && e.alpha != null && e.beta != null && e.gamma != null) heading = rearHeading(e.alpha, e.beta, e.gamma);
+  if (heading != null) $('hud').textContent = 'Heading ' + Math.round(heading) + '°. Hold the phone upright, aim and tap Identify';
+  else if (uncal) $('hud').textContent = 'Compass needs calibrating: move the phone in a figure 8';
+}
 function project(lat, lon, brg, m) { const R = 6371008.8, d = m / R, b = brg * Math.PI / 180, p1 = lat * Math.PI / 180, l1 = lon * Math.PI / 180; const p2 = Math.asin(Math.sin(p1) * Math.cos(d) + Math.cos(p1) * Math.sin(d) * Math.cos(b)); const l2 = l1 + Math.atan2(Math.sin(b) * Math.sin(d) * Math.cos(p1), Math.cos(d) - Math.sin(p1) * Math.sin(p2)); return [p2 * 180 / Math.PI, l2 * 180 / Math.PI]; }
 $('dist').addEventListener('input', () => { $('distOut').textContent = $('dist').value + ' m'; });
 if (SNAP) {
   $('aimBtn').disabled = true; $('camBtn').disabled = true;
   $('aimNote').textContent = 'Camera and compass are blocked inside this page, so pointing works in the live version on your phone.';
 } else {
-  $('aimNote').textContent = 'On a phone, allow location and motion. The lot is found by projecting your heading out by the distance above.';
+  $('aimNote').textContent = 'On a phone, allow location and motion, hold it upright in portrait, and set the distance to the building. I list the closest lots so you can confirm the right one.';
+  let listening = false;
   $('camBtn').addEventListener('click', async () => {
     const v = $('cam');
     if (!v.hidden) { v.srcObject?.getTracks().forEach(t => t.stop()); v.hidden = true; $('street').style.display = ''; return; }
-    try { v.srcObject = await navigator.mediaDevices.getUserMedia({video: {facingMode: 'environment'}, audio: false}); v.hidden = false; $('street').style.display = 'none'; await v.play(); }
+    try { if (!navigator.mediaDevices?.getUserMedia) throw new Error('this browser does not offer the camera here'); v.srcObject = await navigator.mediaDevices.getUserMedia({video: {facingMode: 'environment'}, audio: false}); v.hidden = false; $('street').style.display = 'none'; await v.play(); }
     catch (err) { $('aimNote').textContent = 'Camera not available: ' + err.message; }
   });
   $('aimBtn').addEventListener('click', async () => {
     try {
-      if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') { const r = await DeviceOrientationEvent.requestPermission(); if (r !== 'granted') throw new Error('motion access denied'); }
-      addEventListener('deviceorientationabsolute', onOrient); addEventListener('deviceorientation', onOrient);
+      if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') { const r = await DeviceOrientationEvent.requestPermission(); if (r !== 'granted') throw new Error('motion access was denied'); }
+      if (!listening) { addEventListener('deviceorientationabsolute', onOrient); addEventListener('deviceorientation', onOrient); listening = true; }
+      if (!navigator.geolocation) throw new Error('this browser does not share location');
       $('hud').textContent = 'Getting your location...';
-      const pos = await new Promise((ok, no) => navigator.geolocation.getCurrentPosition(ok, no, {enableHighAccuracy: true, timeout: 15000}));
-      await new Promise(r => setTimeout(r, 600));
+      const pos = await new Promise((ok, no) => navigator.geolocation.getCurrentPosition(ok, er => no(new Error(er.code === 1 ? 'location access was denied' : 'no GPS fix, try again outside')), {enableHighAccuracy: true, timeout: 15000, maximumAge: 0}));
+      await new Promise(r => setTimeout(r, 800));
       const {latitude: la, longitude: lo, accuracy} = pos.coords;
-      if (heading == null) { $('hud').textContent = 'No compass reading, so I used the lot you are standing on'; }
-      const [tl, tn] = heading == null ? [la, lo] : project(la, lo, heading, +$('dist').value);
-      const g = await reverse(tl, tn);
-      $('hud').textContent = 'GPS ±' + Math.round(accuracy) + ' m' + (heading != null ? ', heading ' + Math.round(heading) + '°' : '') + ' → ' + g.label;
-      load(g.bbl, g.label);
+      const h = heading;
+      const note = h == null ? (uncal ? 'Compass not calibrated, so these are the lots where you stand. ' : 'No compass reading, so these are the lots where you stand. ') : '';
+      const [tl, tn] = h == null ? [la, lo] : project(la, lo, h, +$('dist').value);
+      $('hud').textContent = note + 'Finding the lot...';
+      const list = await nearby(tl, tn);
+      $('hud').textContent = note + 'GPS ±' + Math.round(accuracy) + ' m' + (h != null ? ', heading ' + Math.round(h) + '°' : '') + '. Closest: ' + list[0].label + (accuracy > 30 ? '. GPS is rough here, check the pick' : '');
+      showAlts(list.slice(1, 4), 'Not it? Nearby lots');
+      load(list[0].bbl, list[0].label);
     } catch (err) { $('hud').textContent = 'Could not point: ' + err.message; }
   });
 }
 $('mode').innerHTML = SNAP
   ? '<b>Snapshot.</b> Real responses from NYC Open Data captured ' + esc(SNAP.capturedOn) + ' for two lots. Pages on claude.ai cannot call outside servers, so the live version, which looks up any address and uses your camera and compass, is a separate file.'
-  : '<b>Live.</b> Every tab queries NYC Open Data and NYC Planning GeoSearch from your browser, free and with no key.';
+  : '<b>Live.</b> Owner, taxes, permits, zoning and contacts come straight from NYC Open Data and NYC Planning, free and with no key. News tries a free index that is often down. The LLC lookup is mocked.';
 if (SNAP) load(SNAP.samples[0].bbl, SNAP.samples[0].label);
 }
 </script>
