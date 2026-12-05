@@ -226,8 +226,11 @@ async function load(bbl, label) {
   { const seenD = new Set(); master.d = master.d.filter(r => !seenD.has(r.document_id) && seenD.add(r.document_id)); }
   master.d.sort((a, b) => String(b.document_date || b.recorded_datetime || '').localeCompare(String(a.document_date || a.recorded_datetime || '')));
   const topIds = master.d.filter(r => DOC[r.doc_type]).slice(0, 12).map(r => r.document_id);
-  { const ld = master.d.find(r => r.doc_type === 'DEED'); if (ld && !topIds.includes(ld.document_id)) topIds.push(ld.document_id); }
-  const parties = topIds.length ? await L('parties', q('636b-3b5g', {'$select': 'document_id,party_type,name,address_1,city,state', '$where': 'document_id in(' + idList(topIds) + ')', '$limit': 200})) : {ok: true, d: []};
+  { const ld = master.d.find(r => r.doc_type === 'DEED'); if (ld && !topIds.includes(ld.document_id)) topIds.push(ld.document_id);
+    // Earlier mortgages and assignments on the same lot as the last deed, so the page can tell if the buyer already held the mortgage
+    if (ld) master.d.filter(r => LOAN_T.has(r.doc_type) && sameLot(docLot.get(r.document_id), docLot.get(ld.document_id), !!condo) && docDate(r) && docDate(r) <= docDate(ld)).slice(0, 15).forEach(r => { if (!topIds.includes(r.document_id)) topIds.push(r.document_id); }); }
+  const parties = topIds.length ? await L('parties', q('636b-3b5g', {'$select': 'document_id,party_type,name,address_1,city,state', '$where': 'document_id in(' + idList(topIds) + ')', '$limit': 500})) : {ok: true, d: []};
+  if (parties.ok && parties.d.length >= 500) { parties.ok = false; parties.e = 'the list of names was too long to load in full'; }
   const regId = hpdreg.d[0]?.registrationid;
   const hpdcontacts = regId && /^\d+$/.test(regId) ? await L('hpdcontacts', q('feu5-w2e2', {'$select': 'type,corporationname,firstname,lastname,businesscity,businessstate', registrationid: regId})) : {ok: true, d: []};
   if (my !== seq) return;
@@ -264,6 +267,30 @@ function zoning(p) {
 }
 const activeViol = s => s.violc && s.violc.ok && s.violc.d[0]?.n != null ? num(s.violc.d[0].n) : s.viol.d.filter(v => /ACTIVE/.test(v.violation_category || '')).length;
 const lastDeed = s => s.master.d.find(r => r.doc_type === 'DEED');
+const LOAN_T = new Set(['MTGE', 'ASST', 'M&CON']);
+// Unknown lots (missing or 0) count as the same lot on an ordinary lot; in a condo both unit lots must be known and match
+function sameLot(a, b, condo) { const k = x => Number.isFinite(x) && x > 0; return condo ? k(a) && k(b) && a === b : !k(a) || !k(b) || a === b; }
+const docDate = r => String(r.document_date || r.recorded_datetime || '');
+const normName = n => String(n || '').toUpperCase().replace(/[^A-Z0-9 ]/g, ' ').replace(/\b(LLC|L L C|INC|CORP|CORPORATION|LP|LTD|NA|N A|THE|NATIONAL ASSOCIATION)\b/g, ' ').replace(/\s+/g, ' ').trim();
+// Likely deed in lieu of foreclosure: the last deed's buyer was a lender or assignee on an earlier loan on the same lot,
+// and its seller was a borrower on one of those loans. A court referee deed is a foreclosure sale and is flagged separately.
+function lenderDeed(s) {
+  const d = lastDeed(s); if (!d || !docDate(d)) return null;
+  const on = (id, t) => s.parties.d.filter(x => x.document_id === id && x.party_type === t);
+  if (on(d.document_id, '1').some(x => /REFEREE/i.test(x.name || ''))) return null;
+  const buyers = on(d.document_id, '2').map(x => normName(x.name)).filter(Boolean);
+  const sellers = on(d.document_id, '1').map(x => normName(x.name)).filter(Boolean);
+  if (!buyers.length || !sellers.length) return null;
+  const lot = s.docLot?.get(d.document_id);
+  const loans = s.master.d.filter(r => LOAN_T.has(r.doc_type) && r.document_id !== d.document_id && docDate(r) && docDate(r) <= docDate(d) && sameLot(s.docLot?.get(r.document_id), lot, !!s.condo));
+  const sellerBorrowed = loans.some(r => r.doc_type !== 'ASST' && on(r.document_id, '1').some(x => sellers.includes(normName(x.name))));
+  if (!sellerBorrowed) return null;
+  for (const r of loans) {
+    const hit = on(r.document_id, '2').find(x => !/MORTGAGE ELECTRONIC|^MERS\b/.test(normName(x.name)) && buyers.includes(normName(x.name)));
+    if (hit) return {name: String(hit.name).trim(), doc: DOC[r.doc_type], date: docDate(r)};
+  }
+  return null;
+}
 const unitOf = (s, id) => s.condo ? (s.unitByLot.get(s.docLot.get(id)) || '') : '';
 
 function renderLot() {
@@ -272,8 +299,9 @@ function renderLot() {
   const condoLine = c ? (s.units.length
       ? `<p class="note" style="margin:0 0 12px"><b>Condominium${c.name ? ' (' + esc(c.name) + ')' : ''}, ${c.units.length} unit lots.</b> This is the building's billing lot, so deeds, values and tax bills below are pulled from the units${s.units.length < c.units.length ? ' (first ' + s.units.length + ' units only)' : ''}.</p>`
       : `<p class="err" style="margin:0 0 12px">This is a condominium billing lot, but ${c.ok ? 'the city condo map lists no units for this lot' : 'the unit list did not load (' + esc(c.e) + ')'}. Deeds, values and taxes sit on the units, so the figures below are incomplete. <button type="button" class="ghost reload">Try again</button></p>`) : '';
+  const ld0 = lenderDeed(s);
   const referee = d && s.parties.d.some(x => x.document_id === d.document_id && x.party_type === '1' && /REFEREE/i.test(x.name || ''));
-  const deedTxt = d ? esc(day(d.document_date)) + ', ' + usd(d.document_amt) + (c && unitOf(s, d.document_id) ? ' (unit ' + esc(unitOf(s, d.document_id)) + ')' : '') + (referee ? '<br><span class="flag">Foreclosure sale by a court referee</span>' : '') : (s.master.ok ? 'None on file' : 'Not loaded');
+  const deedTxt = d ? esc(day(d.document_date)) + ', ' + usd(d.document_amt) + (c && unitOf(s, d.document_id) ? ' (unit ' + esc(unitOf(s, d.document_id)) + ')' : '') + (referee ? '<br><span class="flag">Foreclosure sale by a court referee</span>' : (ld0 ? '<br><span class="flag">Likely deed in lieu of foreclosure: the buyer was already a lender on this property</span>' : '')) : (s.master.ok ? 'None on file' : 'Not loaded');
   $('lot').innerHTML = `<p class="addr">${esc(s.label)}</p>
   <p class="bbl">BBL ${esc(P.bbl)} · ${esc(BORO[P.boro])} block ${P.block}, lot ${P.lot}${p.zonedist1 ? ' · ' + esc(p.zonedist1) : ''}</p>${condoLine}
   <div class="facts">
@@ -324,7 +352,7 @@ const PANELS = {
     ${s.condo ? `<p class="note">Most recent recorded documents across the condo's units, newest first.</p>` : ''}
     <p>Owner of record: <b>${esc(s.p.ownername || 'Unknown')}</b>.${s.assess.d[0]?.owner && s.assess.d[0].owner !== s.p.ownername ? ' The assessment roll lists <b>' + esc(s.assess.d[0].owner) + '</b>.' : ''}</p>
     ${failOr(s.legals) || failOr(s.master) || tbl(s.condo ? ['Date', 'Unit', ...heads.slice(1)] : heads, rows, [s.condo ? 3 : 2])}
-    ${other > 0 ? `<p class="note">${other} older or minor recorded documents ${s.condo ? 'on the units' : 'on this lot'} are not shown.</p>` : ''}${app}`;
+    ${other > 0 ? `<p class="note">${other} older or minor recorded documents ${s.condo ? 'on the units' : 'on this lot'} are not shown.</p>` : ''}${(() => { const L0 = lenderDeed(s); return L0 ? `<p class="note"><span class="flag">Likely deed in lieu of foreclosure.</span> The last deed went to ${esc(L0.name)}, which was already a lender or assignee on the ${esc(L0.doc.toLowerCase())} dated ${esc(day(L0.date))}, and the seller had borrowed on this property. A lender taking the deed from its borrower often means the owner handed the property over instead of going through foreclosure. Read the deed itself to confirm.</p>` : ''; })()}${app}`;
   },
   tax(s) {
     const t = taxSummary(s), a = s.assess.d[0], c = s.condo;
