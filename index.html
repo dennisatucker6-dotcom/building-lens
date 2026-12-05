@@ -249,11 +249,13 @@ async function load(bbl, label) {
 }
 
 function taxSummary(s) {
-  const rows = s.charges.d; if (!rows.length) return {rows: [], past: 0, total: 0, asOf: ''};
+  const rows = s.charges.d; if (!rows.length) return {rows: [], past: 0, credits: 0, total: 0, asOf: ''};
   const asOf = rows.reduce((m, r) => r.extractdt > m ? r.extractdt : m, '');
   const cur = rows.filter(r => r.extractdt === asOf).sort((a, b) => String(b.due_date).localeCompare(String(a.due_date)));
-  const past = cur.filter(r => r.due_date < asOf).reduce((t, r) => t + num(r.sum_bal), 0);
-  return {rows: cur, past, total: cur.reduce((t, r) => t + num(r.sum_bal), 0), asOf};
+  const pos = cur.filter(r => num(r.sum_bal) > 0);
+  const past = pos.filter(r => r.due_date < asOf).reduce((t, r) => t + num(r.sum_bal), 0);
+  const credits = -cur.filter(r => num(r.sum_bal) < 0).reduce((t, r) => t + num(r.sum_bal), 0);
+  return {rows: cur, past, credits, total: pos.reduce((t, r) => t + num(r.sum_bal), 0), asOf};
 }
 function zoning(p) {
   const lot = num(p.lotarea), far = Math.max(num(p.residfar), num(p.commfar));
@@ -267,9 +269,9 @@ const unitOf = (s, id) => s.condo ? (s.unitByLot.get(s.docLot.get(id)) || '') : 
 function renderLot() {
   const s = state, p = s.p, P = s.P, t = taxSummary(s), z = zoning(p), d = lastDeed(s), c = s.condo;
   if (!s.pluto.ok && !s.pluto.d.length) { $('lot').innerHTML = '<p class="err">Could not reach PLUTO: ' + esc(s.pluto.e) + '</p>'; return; }
-  const condoLine = c ? (c.units.length
+  const condoLine = c ? (s.units.length
       ? `<p class="note" style="margin:0 0 12px"><b>Condominium${c.name ? ' (' + esc(c.name) + ')' : ''}, ${c.units.length} unit lots.</b> This is the building's billing lot, so deeds, values and tax bills below are pulled from the units${s.units.length < c.units.length ? ' (first ' + s.units.length + ' units only)' : ''}.</p>`
-      : `<p class="err" style="margin:0 0 12px">This is a condominium billing lot, but the unit list did not load (${esc(c.e)}). Deeds, values and taxes sit on the units, so the figures below are incomplete. <button type="button" class="ghost reload">Try again</button></p>`) : '';
+      : `<p class="err" style="margin:0 0 12px">This is a condominium billing lot, but ${c.ok ? 'the city condo map lists no units for this lot' : 'the unit list did not load (' + esc(c.e) + ')'}. Deeds, values and taxes sit on the units, so the figures below are incomplete. <button type="button" class="ghost reload">Try again</button></p>`) : '';
   const referee = d && s.parties.d.some(x => x.document_id === d.document_id && x.party_type === '1' && /REFEREE/i.test(x.name || ''));
   const deedTxt = d ? esc(day(d.document_date)) + ', ' + usd(d.document_amt) + (c && unitOf(s, d.document_id) ? ' (unit ' + esc(unitOf(s, d.document_id)) + ')' : '') + (referee ? '<br><span class="flag">Foreclosure sale by a court referee</span>' : '') : (s.master.ok ? 'None on file' : 'Not loaded');
   $('lot').innerHTML = `<p class="addr">${esc(s.label)}</p>
@@ -277,8 +279,8 @@ function renderLot() {
   <div class="facts">
     <div class="fact"><b>Owner of record (PLUTO)</b><span>${esc(p.ownername || 'Unknown')}</span></div>
     <div class="fact"><b>${c ? 'Last unit sale' : 'Last deed'}</b><span>${deedTxt}</span></div>
-    <div class="fact"><b>Past-due city charges${c ? (s.units.length < c.units.length ? ', first ' + s.units.length + ' units' : ', all units') : ''}</b><span class="${t.past > 0 ? 'flag' : 'good'}">${s.charges.ok ? (t.rows.length ? usd(t.past) : 'None listed') : 'Not loaded'}</span></div>
-    <div class="fact"><b>Open DOB violations</b><span class="${activeViol(s) ? 'flag' : 'good'}">${s.violc.ok || s.viol.ok ? activeViol(s) : 'Not loaded'}</span></div>
+    <div class="fact"><b>Past-due city charges${c ? (s.units.length < c.units.length ? ', first ' + s.units.length + ' units' : ', all units') : ''}</b><span class="${!s.charges.ok ? '' : t.past > 0 ? 'flag' : 'good'}">${s.charges.ok ? (t.rows.length ? usd(t.past) : 'None listed') : 'Not loaded'}</span></div>
+    <div class="fact"><b>Open DOB violations</b><span class="${!(s.violc.ok || s.viol.ok) ? '' : activeViol(s) ? 'flag' : 'good'}">${s.violc.ok || s.viol.ok ? activeViol(s) : 'Not loaded'}</span></div>
     <div class="fact"><b>Lot / built</b><span>${sqft(p.lotarea)} / ${sqft(p.bldgarea)}</span></div>
     <div class="fact"><b>Unused floor area (rough)</b><span>${sqft(z.left)}</span>${!num(p.bldgarea) && (s.dobnow.d.length || s.bis.d.length) ? '<small class="note" style="display:block">The city lot file says nothing is built, but DOB has permits here, so a building may stand. Check before relying on this.</small>' : ''}</div>
   </div>
@@ -302,6 +304,7 @@ const badge = (kind, rs = []) => kind === 'mock' ? '<span class="badge mock">Moc
   : SNAP ? `<span class="badge snap">Captured ${esc(SNAP.capturedOn)}</span>`
   : rs.some(r => r && !r.ok) ? (rs.every(r => r && !r.ok) ? '<span class="badge fail">Failed</span>' : '<span class="badge fail">Partly loaded</span>') : '<span class="badge live">Live</span>';
 const errLine = r => r.ok ? '' : '<p class="err">Part of this did not load (' + esc(r.e) + '). <button type="button" class="ghost reload">Try again</button></p>';
+const errLines = (...rs) => rs.filter((r, i) => r && !r.ok && rs.findIndex(x => x && !x.ok && x.e === r.e) === i).map(errLine).join('');
 const failOr = r => r && !r.ok ? '<p class="empty">Not loaded.</p>' : '';
 const tbl = (heads, rows, nums = [], stack = true) => rows.length ? `<div class="scroll"><table class="${stack ? 'stack' : ''}"><thead><tr>${heads.map((h, i) => `<th class="${nums.includes(i) ? 'n' : ''}">${h}</th>`).join('')}</tr></thead><tbody>${rows.map(r => '<tr>' + r.map((c, i) => `<td class="${nums.includes(i) ? 'n' : ''}">${c}</td>`).join('') + '</tr>').join('')}</tbody></table></div>` : '<p class="empty">Nothing on file.</p>';
 
@@ -317,7 +320,7 @@ const PANELS = {
     const heads = ['Date', 'Document', 'Amount', 'From (seller, borrower)', 'To (buyer, lender)'];
     const other = s.master.d.length - rows.length;
     const app = s.p.appbbl && parseBBL(s.p.appbbl).bbl !== s.P.bbl && !s.condo ? `<p class="note">PLUTO says this lot was created on ${esc(day(s.p.appdate))} from lot ${parseBBL(s.p.appbbl).lot}, so older deeds may sit on that lot number.</p>` : '';
-    return `<p class="src">${badge('live', [s.legals, s.master, s.parties])} ACRIS legals, master and parties (Dept. of Finance), PLUTO ${esc(s.p.version || '')}</p>${errLine(s.legals)}${errLine(s.master)}${errLine(s.parties)}
+    return `<p class="src">${badge('live', [s.legals, s.master, s.parties])} ACRIS legals, master and parties (Dept. of Finance), PLUTO ${esc(s.p.version || '')}</p>${errLines(s.legals, s.master, s.parties)}
     ${s.condo ? `<p class="note">Most recent recorded documents across the condo's units, newest first.</p>` : ''}
     <p>Owner of record: <b>${esc(s.p.ownername || 'Unknown')}</b>.${s.assess.d[0]?.owner && s.assess.d[0].owner !== s.p.ownername ? ' The assessment roll lists <b>' + esc(s.assess.d[0].owner) + '</b>.' : ''}</p>
     ${failOr(s.legals) || failOr(s.master) || tbl(s.condo ? ['Date', 'Unit', ...heads.slice(1)] : heads, rows, [s.condo ? 3 : 2])}
@@ -325,19 +328,20 @@ const PANELS = {
   },
   tax(s) {
     const t = taxSummary(s), a = s.assess.d[0], c = s.condo;
-    return `<p class="src">${badge('live', [s.charges, s.assess, s.lien])} DOF property charges${t.asOf ? ' as of ' + esc(day(t.asOf)) : ''}, DOF assessment roll, tax lien sale lists</p>${errLine(s.charges)}${errLine(s.assess)}${errLine(s.lien)}
-    ${c ? `<p class="note">Condo: figures are summed across ${a?.n ? a.n : s.units.length} unit lots.</p>` : ''}
+    return `<p class="src">${badge('live', [s.charges, s.assess, s.lien])} DOF property charges${t.asOf ? ' as of ' + esc(day(t.asOf)) : ''}, DOF assessment roll, tax lien sale lists</p>${errLines(s.charges, s.assess, s.lien)}
+    ${c && s.units.length ? `<p class="note">Condo: figures are summed across ${s.units.length < c.units.length ? 'the first ' + s.units.length + ' of ' + c.units.length : (a?.n ? a.n : s.units.length)} unit lots.</p>` : ''}
     ${a ? `<p>FY${esc(a.year)} ${c ? 'DOF condo value (DOF values condos as if they were rentals, so this is usually far below what the units would sell for)' : 'market value'} <b>${usd(a.curmkttot)}</b>, assessed ${usd(a.curacttot)}, taxable ${usd(a.curtxbtot)}, tax class${c && String(a.curtaxclass).includes(',') ? 'es' : ''} ${esc(a.curtaxclass)}.</p>` : (s.assess.ok ? '<p class="empty">No assessment on file for this lot.</p>' : '')}
-    ${t.rows.length ? `<p>Past due: <b class="${t.past ? 'flag' : 'good'}">${usd(t.past)}</b>. Total open balance including bills not yet due: ${usd(t.total)}.</p>` : (s.charges.ok ? '<p class="empty">No open charges listed (city-owned and exempt lots usually show none).</p>' : '')}
+    ${t.rows.length ? `<p>Past due: <b class="${t.past ? 'flag' : 'good'}">${usd(t.past)}</b>. Total open balance including bills not yet due: ${usd(t.total)}.${t.credits > 0 ? ' The account also shows ' + usd(t.credits) + ' in credits, not counted in these totals.' : ''}</p>` : (s.charges.ok ? '<p class="empty">No open charges listed (city-owned and exempt lots usually show none).</p>' : '')}
     ${(() => { const open = t.rows.filter(r => num(r.sum_bal) > 0), pd = open.filter(r => r.due_date < t.asOf).sort((a, b) => String(a.due_date).localeCompare(String(b.due_date))), shownPd = pd.slice(0, 40), hid = pd.length - shownPd.length, hidAmt = pd.slice(40).reduce((x, r) => x + num(r.sum_bal), 0);
-      return (pd.length ? '<p class="note">Past-due bills first, oldest first.' : '<p class="note">') + (open.length > 40 ? ' Showing 40 of ' + open.length + ' open bills.' + (hid > 0 ? ' ' + hid + ' more past-due bills totaling ' + usd(hidAmt) + ' are not shown.' : '') : '') + '</p>'; })()}${failOr(s.charges) || tbl(c ? ['Due', 'Unit', 'Code', 'Billed', 'Paid', 'Interest', 'Open'] : ['Due', 'Code', 'Billed', 'Paid', 'Interest', 'Open'], t.rows.filter(r => num(r.sum_bal) > 0).sort((a, b) => ((b.due_date < t.asOf) - (a.due_date < t.asOf)) || String(a.due_date).localeCompare(String(b.due_date))).slice(0, 40).map(r => { const row = [esc(day(r.due_date)), esc(r.code), usd(r.sum_liab), usd(r.sum_coll), usd(r.sum_int), usd(r.sum_bal)]; return c ? [row[0], esc(s.unitByLot.get(parseBBL(r.parid).lot) || ''), ...row.slice(1)] : row; }), c ? [3, 4, 5, 6] : [2, 3, 4, 5])}
+      const note = (pd.length ? 'Past-due bills first, oldest first.' : '') + (open.length > 40 ? ' Showing 40 of ' + open.length + ' open bills.' + (hid > 0 ? ' ' + hid + ' more past-due bills totaling ' + usd(hidAmt) + ' are not shown.' : '') : '');
+      return note ? '<p class="note">' + note.trim() + '</p>' : ''; })()}${failOr(s.charges) || tbl(c ? ['Due', 'Unit', 'Code', 'Billed', 'Paid', 'Interest', 'Open'] : ['Due', 'Code', 'Billed', 'Paid', 'Interest', 'Open'], t.rows.filter(r => num(r.sum_bal) > 0).sort((a, b) => ((b.due_date < t.asOf) - (a.due_date < t.asOf)) || String(a.due_date).localeCompare(String(b.due_date))).slice(0, 40).map(r => { const row = [esc(day(r.due_date)), esc(r.code), usd(r.sum_liab), usd(r.sum_coll), usd(r.sum_int), usd(r.sum_bal)]; return c ? [row[0], esc(s.unitByLot.get(parseBBL(r.parid).lot) || ''), ...row.slice(1)] : row; }), c ? [3, 4, 5, 6] : [2, 3, 4, 5])}
     <p class="note">Codes are DOF's own; CHG is the property tax line. A lot can owe water and sewer charges too, which are billed separately.</p>
     <h2>Tax lien sale list</h2><p class="note">A listing means the lot owed the city money when that list came out. It may have been paid since.${s.lien.d.length > 20 ? ' Showing the 20 most recent of ' + s.lien.d.length + ' listings.' : ''}</p>${failOr(s.lien) || tbl(c ? ['Month', 'Unit', 'Notice', 'Water debt only'] : ['Month', 'Notice', 'Water debt only'], s.lien.d.slice(0, 20).map(r => { const row = [esc(day(r.month)), esc(r.cycle), esc(r.water_debt_only)]; return c ? [row[0], esc(s.unitByLot.get(+r.lot) || (+r.lot === s.P.lot ? 'billing lot' : 'lot ' + r.lot)), ...row.slice(1)] : row; }))}`;
   },
   dob(s) {
     const seen = new Set(), now = s.dobnow.d.slice().sort((a, b) => String(b.issued_date || '').localeCompare(String(a.issued_date || ''))).filter(r => { const k = r.job_filing_number + r.work_type; if (seen.has(k)) return false; seen.add(k); return true; });
     const bseen = new Set(), bis = s.bis.d.filter(r => { if (bseen.has(r.job__)) return false; bseen.add(r.job__); return true; });
-    return `<p class="src">${badge('live', [s.dobnow, s.bis, s.viol])} DOB NOW approved permits, DOB BIS permits, DOB violations</p>${errLine(s.dobnow)}${errLine(s.bis)}${errLine(s.viol)}
+    return `<p class="src">${badge('live', [s.dobnow, s.bis, s.viol])} DOB NOW approved permits, DOB BIS permits, DOB violations</p>${errLines(s.dobnow, s.bis, s.viol)}
     <h2>Permits (DOB NOW)</h2>${failOr(s.dobnow) || tbl(['Issued', 'Work', 'Status', 'Cost', 'Description', 'Owner on filing'], now.slice(0, 15).map(r => [esc(day(r.issued_date)), esc(r.work_type), esc(r.permit_status), num(r.estimated_job_costs) ? usd(r.estimated_job_costs) : '', esc(String(r.job_description || '').slice(0, 140)), esc(r.owner_business_name)]), [3])}
     <h2>Older permits (BIS)</h2>${failOr(s.bis) || tbl(['Job', 'Type', 'Status', 'Last issued', 'Owner on filing'], bis.slice(0, 8).map(r => [esc(r.job__), esc(r.job_type), esc(r.permit_status), esc(day(r.issuance_date)), esc(r.owner_s_business_name)]))}
     <h2>Violations</h2><p>${activeViol(s)} active in total. The ${Math.min(12, s.viol.d.length)} most recent, active or dismissed, are below.</p>${failOr(s.viol) || tbl(['Issued', 'Category', 'Description'], s.viol.d.slice(0, 12).map(r => [esc(day(r.issue_date)), esc(r.violation_category), esc(r.description || r.violation_type)]))}`;
@@ -363,7 +367,7 @@ const PANELS = {
     const owners = [...new Map(s.dobnow.d.filter(r => r.owner_business_name || r.owner_name).map(r => [key(r.owner_business_name, r.owner_name), r])).values()];
     const gcs = [...new Map(s.bis.d.filter(r => r.permittee_s_business_name).map(r => [key(r.permittee_s_business_name), r])).values()];
     const reg = s.hpdreg.d[0];
-    return `<p class="src">${badge('live', [s.parties, s.dobnow, s.bis, s.hpdreg, s.hpdcontacts])} ACRIS parties, DOB permit filings, HPD registration contacts</p>${errLine(s.parties)}${errLine(s.dobnow)}${errLine(s.hpdreg)}${errLine(s.hpdcontacts)}
+    return `<p class="src">${badge('live', [s.parties, s.dobnow, s.bis, s.hpdreg, s.hpdcontacts])} ACRIS parties, DOB permit filings, HPD registration contacts</p>${errLines(s.parties, s.dobnow, s.hpdreg, s.hpdcontacts)}
     <h2>Mailing address on the last ${s.condo ? 'unit ' : ''}deed</h2>${failOr(s.parties) || failOr(s.master) || tbl(['Buyer', 'Address'], buyers.map(b => [esc(b.name), esc([b.address_1, b.city, b.state].filter(Boolean).join(', '))]))}
     <h2>Names on DOB permit filings</h2><p class="note">As typed on each filing. Contractors sometimes fill in their own company as the owner.</p>${failOr(s.dobnow) || tbl(['Owner company', 'Person signing', 'Applicant'], owners.slice(0, 6).map(r => [esc(r.owner_business_name), esc(r.owner_name), esc(r.applicant_business_name)]))}
     ${gcs.length ? '<h2>Contractors on older permits</h2>' + tbl(['Contractor', 'Phone'], gcs.slice(0, 5).map(r => [esc(r.permittee_s_business_name), esc(r.permittee_s_phone__)])) : ''}
