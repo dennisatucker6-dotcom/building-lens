@@ -45,6 +45,17 @@ button:disabled{opacity:.45;cursor:not-allowed}
 .bbl{color:var(--mut);font-size:14px;margin:4px 0 14px}
 .facts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
 .fact b{display:block;font-size:13px;color:var(--mut);font-weight:500}
+.fact{cursor:pointer;border-radius:6px;padding:6px 8px;margin:-6px -8px;position:relative}
+@media(hover:hover){.fact:hover{background:var(--bg)}}.fact[aria-expanded=true]{background:var(--bg)}
+.fact b::after{content:" \203A";color:var(--mut)}
+.fact[aria-expanded=true] b::after{content:" \2039"}
+.detail{grid-column:1/-1;background:var(--bg);border:1px solid var(--rule);border-radius:6px;padding:12px 14px;font-size:14px}
+.detail h3{font-size:15px;margin:0 0 6px}.detail p{margin:4px 0}.detail ul{margin:4px 0;padding-left:18px}.detail table{margin:4px 0 6px}
+.map{margin:0 0 14px}.mapLink{display:block}.map iframe{pointer-events:none;background:var(--bg);display:block;width:100%;height:170px;border:1px solid var(--rule);border-radius:6px}
+.map small{display:block;color:var(--mut);margin-top:4px}
+.vf.vf-ok{box-shadow:inset 0 0 0 4px #2f9e57}.vf.vf-bad{box-shadow:inset 0 0 0 4px #c8452f}
+.vf.vf-ok .cross{border-color:#3fd27a}.vf.vf-ok .cross::before,.vf.vf-ok .cross::after{background:#3fd27a}
+.vf.vf-bad .cross{border-color:#ff6a4d}.vf.vf-bad .cross::before,.vf.vf-bad .cross::after{background:#ff6a4d}
 .fact span{font-size:18px;font-weight:700}
 .flag{color:var(--brick)}.good{color:var(--ok)}
 .tabs{display:flex;gap:4px;overflow-x:auto;border-bottom:2px solid var(--ink);margin-top:26px}
@@ -164,8 +175,8 @@ async function nearby(lat, lon) {
     settle(getJSON(q('64uk-42ks', {'$select': 'bbl,address,latitude,longitude', '$where': box, '$limit': 300}))),
     settle(getJSON(GS + 'reverse?point.lat=' + lat.toFixed(6) + '&point.lon=' + lon.toFixed(6) + '&size=5'))]);
   const out = new Map();
-  for (const r of pl.d) { if (!r.bbl) continue; const b = parseBBL(r.bbl).bbl, m = dm(lat, lon, num(r.latitude), num(r.longitude)); if (!out.has(b) || out.get(b).m > m) out.set(b, {bbl: b, label: r.address || 'BBL ' + b, m}); }
-  for (const f of ((rv.d && rv.d.features) || [])) { const bb = f.properties.addendum?.pad?.bbl; if (!bb) continue; const b = parseBBL(bb).bbl; if (out.has(b)) out.get(b).label = f.properties.label; else out.set(b, {bbl: b, label: f.properties.label, m: dm(lat, lon, f.geometry.coordinates[1], f.geometry.coordinates[0])}); }
+  for (const r of pl.d) { if (!r.bbl) continue; const b = parseBBL(r.bbl).bbl, m = dm(lat, lon, num(r.latitude), num(r.longitude)); if (!out.has(b) || out.get(b).m > m) out.set(b, {bbl: b, label: r.address || 'BBL ' + b, m, la: num(r.latitude), lo: num(r.longitude)}); }
+  for (const f of ((rv.d && rv.d.features) || [])) { const bb = f.properties.addendum?.pad?.bbl; if (!bb) continue; const b = parseBBL(bb).bbl; if (out.has(b)) out.get(b).label = f.properties.label; else out.set(b, {bbl: b, label: f.properties.label, m: dm(lat, lon, f.geometry.coordinates[1], f.geometry.coordinates[0]), la: f.geometry.coordinates[1], lo: f.geometry.coordinates[0]}); }
   const list = [...out.values()].sort((a, b) => a.m - b.m);
   if (!list.length) throw new Error(pl.ok || rv.ok ? 'no tax lot near that point' : 'could not reach the lot lookup');
   return list;
@@ -303,20 +314,79 @@ function renderLot() {
   const referee = d && s.parties.d.some(x => x.document_id === d.document_id && x.party_type === '1' && /REFEREE/i.test(x.name || ''));
   const deedTxt = d ? esc(day(d.document_date)) + ', ' + usd(d.document_amt) + (c && unitOf(s, d.document_id) ? ' (unit ' + esc(unitOf(s, d.document_id)) + ')' : '') + (referee ? '<br><span class="flag">Foreclosure sale by a court referee</span>' : (ld0 ? '<br><span class="flag">Likely deed in lieu of foreclosure: the buyer was already a lender on this property</span>' : '')) : (s.master.ok ? 'None on file' : 'Not loaded');
   $('lot').innerHTML = `<p class="addr">${esc(s.label)}</p>
-  <p class="bbl">BBL ${esc(P.bbl)} · ${esc(BORO[P.boro])} block ${P.block}, lot ${P.lot}${p.zonedist1 ? ' · ' + esc(p.zonedist1) : ''}</p>${condoLine}
+  <p class="bbl">BBL ${esc(P.bbl)} · ${esc(BORO[P.boro])} block ${P.block}, lot ${P.lot}${p.zonedist1 ? ' · ' + esc(p.zonedist1) : ''}</p>${mapBox(s)}${condoLine}
   <div class="facts">
-    <div class="fact"><b>Owner of record (PLUTO)</b><span>${esc(p.ownername || 'Unknown')}</span></div>
-    <div class="fact"><b>${c ? 'Last unit sale' : 'Last deed'}</b><span>${deedTxt}</span></div>
-    <div class="fact"><b>Past-due city charges${c ? (s.units.length < c.units.length ? ', first ' + s.units.length + ' units' : ', all units') : ''}</b><span class="${!s.charges.ok ? '' : t.past > 0 ? 'flag' : 'good'}">${s.charges.ok ? (t.rows.length ? usd(t.past) : 'None listed') : 'Not loaded'}</span></div>
-    <div class="fact"><b>Open DOB violations</b><span class="${!(s.violc.ok || s.viol.ok) ? '' : activeViol(s) ? 'flag' : 'good'}">${s.violc.ok || s.viol.ok ? activeViol(s) : 'Not loaded'}</span></div>
-    <div class="fact"><b>Lot / built</b><span>${sqft(p.lotarea)} / ${sqft(p.bldgarea)}</span></div>
-    <div class="fact"><b>Unused floor area (rough)</b><span>${sqft(z.left)}</span>${!num(p.bldgarea) && (s.dobnow.d.length || s.bis.d.length) ? '<small class="note" style="display:block">The city lot file says nothing is built, but DOB has permits here, so a building may stand. Check before relying on this.</small>' : ''}</div>
+    <div class="fact" data-k="owner" role="button" tabindex="0" aria-expanded="false"><b>Owner of record (PLUTO)</b><span>${esc(p.ownername || 'Unknown')}</span></div>
+    <div class="fact" data-k="deed" role="button" tabindex="0" aria-expanded="false"><b>${c ? 'Last unit sale' : 'Last deed'}</b><span>${deedTxt}</span></div>
+    <div class="fact" data-k="tax" role="button" tabindex="0" aria-expanded="false"><b>Past-due city charges${c ? (s.units.length < c.units.length ? ', first ' + s.units.length + ' units' : ', all units') : ''}</b><span class="${!s.charges.ok ? '' : t.past > 0 ? 'flag' : 'good'}">${s.charges.ok ? (t.rows.length ? usd(t.past) : 'None listed') : 'Not loaded'}</span></div>
+    <div class="fact" data-k="viol" role="button" tabindex="0" aria-expanded="false"><b>Open DOB violations</b><span class="${!(s.violc.ok || s.viol.ok) ? '' : activeViol(s) ? 'flag' : 'good'}">${s.violc.ok || s.viol.ok ? activeViol(s) : 'Not loaded'}</span></div>
+    <div class="fact" data-k="size" role="button" tabindex="0" aria-expanded="false"><b>Lot / built</b><span>${sqft(p.lotarea)} / ${sqft(p.bldgarea)}</span></div>
+    <div class="fact" data-k="far" role="button" tabindex="0" aria-expanded="false"><b>Unused floor area (rough)</b><span>${sqft(z.left)}</span>${!num(p.bldgarea) && (s.dobnow.d.length || s.bis.d.length) ? '<small class="note" style="display:block">The city lot file says nothing is built, but DOB has permits here, so a building may stand. Check before relying on this.</small>' : ''}</div>
   </div>
   ${SNAP && SNAP.data[P.bbl]?.read ? '<p class="note" style="margin:14px 0 0"><b>My read:</b> ' + esc(SNAP.data[P.bbl].read) + '</p>' : ''}
   ${lienLine(s)}
   ${!s.pluto.d.length ? '<p class="err" style="margin:14px 0 0">The city lot file (PLUTO) has no row for this lot, so size and zoning are missing.</p>' : ''}
   ${[s.pluto, s.legals, s.master, s.charges, s.assess, s.violc, s.lien].some(r => !r.ok) ? '<p class="err" style="margin:14px 0 0">Some records did not load, so a figure above may say Not loaded. <button type="button" class="ghost reload">Try again</button></p>' : ''}`;
+  // Build every box's detail now, from data already loaded, so a tap opens it with no waiting
+  // Load the map after the page has settled, so it never slows the first taps
+  const mf = $('lot').querySelector?.('iframe[data-src]'); if (mf) (window.requestIdleCallback || (f => setTimeout(f, 300)))(() => { if (mf.isConnected) mf.src = mf.dataset.src; }, {timeout: 1500});
+  DETAILS = {}; for (const k of Object.keys(DETAIL)) { try { DETAILS[k] = DETAIL[k](s); } catch (err) { DETAILS[k] = '<p class="err">Could not show this detail.</p>'; } }
 }
+let DETAILS = {};
+// Small Google map with a pin on the lot's centre, so the user can check it is the building they meant
+function mapBox(s) {
+  const la = num(s.p.latitude), lo = num(s.p.longitude);
+  if (SNAP || !la || !lo) return '';
+  const ll = la.toFixed(6) + ',' + lo.toFixed(6);
+  return `<div class="map"><a class="mapLink" href="https://www.google.com/maps/search/?api=1&query=${ll}" target="_blank" rel="noopener" aria-label="Open this lot in Google Maps"><iframe title="Map of this lot" tabindex="-1" data-src="https://maps.google.com/maps?q=${ll}&z=18&output=embed"></iframe></a><small>Pin is the centre of the city's tax lot. Tap the map to open Google Maps.</small></div>`;
+}
+const far = v => num(v) ? String(+num(v).toFixed(2)) : '';
+const dRow = (k, v) => v === '' || v == null ? '' : `<tr><th>${k}</th><td>${v}</td></tr>`;
+const dTbl = rows => { const r = rows.join(''); return r ? '<table>' + r + '</table>' : ''; };
+const DETAIL = {
+  owner(s) {
+    const p = s.p, d = lastDeed(s), buyers = d ? s.parties.d.filter(x => x.document_id === d.document_id && x.party_type === '2') : [];
+    const hpd = s.hpdcontacts.d.filter(x => /OWNER|AGENT|MANAGING/i.test(x.type || '')).slice(0, 4);
+    return `<h3>Who owns it</h3>${dTbl([dRow('City lot file', esc(p.ownername || 'Unknown')), dRow('Building class', esc(p.bldgclass || '')), dRow('Units', num(p.unitstotal) ? num(p.unitstotal) + (num(p.unitsres) ? ' (' + num(p.unitsres) + ' homes)' : '') : '')])}
+      ${buyers.length ? '<p><b>Buyer on the last ' + (s.condo ? 'unit ' : '') + 'deed:</b></p><ul>' + buyers.map(b => '<li>' + esc(b.name) + (b.address_1 ? ', ' + esc([b.address_1, b.city, b.state].filter(Boolean).join(', ')) : '') + '</li>').join('') + '</ul>' : (s.parties.ok && s.master.ok ? '' : '<p class="empty">Deed names not loaded.</p>')}
+      ${hpd.length ? '<p><b>HPD registration' + (s.hpdreg.d[0]?.registrationenddate && String(s.hpdreg.d[0].registrationenddate) < new Date().toISOString() ? ' (expired, so these may be a past owner or manager)' : '') + ':</b></p><ul>' + hpd.map(x => '<li>' + esc(x.type) + ': ' + esc(x.corporationname || [x.firstname, x.lastname].filter(Boolean).join(' ')) + '</li>').join('') + '</ul>' : ''}
+      ${buyers.length && !s.condo && d.document_date && String(d.document_date).slice(0, 4) >= '20' + String(p.version || '').slice(0, 2) ? '<p class="note">The city lot file can lag a sale by months, and this deed is recent, so the deed buyer may be the current owner.</p>' : ''}`;
+  },
+  deed(s) {
+    const d = lastDeed(s);
+    if (!d) return s.master.ok ? '<p class="empty">No deed on file in the records loaded.</p>' : '<p class="empty">Not loaded.</p>';
+    const on = t => [...new Set(s.parties.d.filter(x => x.document_id === d.document_id && x.party_type === t).map(x => esc(String(x.name || '').trim())))].join('<br>');
+    const L0 = lenderDeed(s), referee = s.parties.d.some(x => x.document_id === d.document_id && x.party_type === '1' && /REFEREE/i.test(x.name || ''));
+    return `<h3>${s.condo ? 'Last unit sale' : 'Last deed'}</h3>${dTbl([dRow('Dated', esc(day(d.document_date))), dRow('Recorded', esc(day(d.recorded_datetime))), dRow('Price', num(d.document_amt) ? usd(d.document_amt) : 'None stated'), dRow('Unit', s.condo ? esc(unitOf(s, d.document_id)) : ''), dRow('Seller', on('1')), dRow('Buyer', on('2'))])}
+      ${referee ? '<p class="flag">Sold by a court referee, which means a foreclosure auction.</p>' : ''}${L0 ? '<p class="flag">Likely deed in lieu of foreclosure: ' + esc(L0.name) + ' was a lender or assignee on the ' + esc(L0.doc.toLowerCase()) + ' dated ' + esc(day(L0.date)) + '.</p>' : ''}
+      <p><a href="https://a836-acris.nyc.gov/DS/DocumentSearch/DocumentImageView?doc_id=${encodeURIComponent(d.document_id)}" target="_blank" rel="noopener">See the deed on ACRIS</a></p>`;
+  },
+  tax(s) {
+    if (!s.charges.ok) return '<p class="empty">Not loaded.</p>';
+    const t = taxSummary(s), pd = t.rows.filter(r => num(r.sum_bal) > 0 && r.due_date < t.asOf);
+    if (!pd.length) return `<h3>Past-due city charges</h3><p>Nothing past due${t.asOf ? ' as of ' + esc(day(t.asOf)) : ''}.</p>${t.total ? '<p>' + usd(t.total) + ' is billed but not yet due.</p>' : ''}${lienLine(s)}`;
+    const byCode = new Map(); pd.forEach(r => byCode.set(r.code, (byCode.get(r.code) || 0) + num(r.sum_bal)));
+    const oldest = pd.reduce((m, r) => r.due_date < m ? r.due_date : m, pd[0].due_date);
+    let units = '';
+    if (s.condo) { const bu = new Map(); pd.forEach(r => { const u = s.unitByLot.get(parseBBL(r.parid).lot) || 'lot ' + parseBBL(r.parid).lot; bu.set(u, (bu.get(u) || 0) + num(r.sum_bal)); });
+      const top = [...bu].sort((a, b) => b[1] - a[1]); units = '<p><b>' + top.length + ' unit' + (top.length === 1 ? '' : 's') + ' owe money.</b> Largest: ' + top.slice(0, 5).map(([u, v]) => esc(u) + ' ' + usd(v)).join(', ') + '.</p>'; }
+    return `<h3>${usd(t.past)} past due</h3>${dTbl([dRow('As of', esc(day(t.asOf))), dRow('Past-due bills', pd.length), dRow('Oldest unpaid', esc(day(oldest))), ...[...byCode].map(([k, v]) => dRow('Code ' + esc(k), usd(v)))])}${units}${t.credits > 0 ? '<p>The account also shows ' + usd(t.credits) + ' in credits.</p>' : ''}${lienLine(s)}<p class="note">CHG is the property tax line. Bills, payments and interest per bill are on the Taxes tab.</p>`;
+  },
+  viol(s) {
+    if (!(s.violc.ok || s.viol.ok)) return '<p class="empty">Not loaded.</p>';
+    const act = s.viol.d.filter(v => /ACTIVE/.test(v.violation_category || '')), n = activeViol(s);
+    if (!n) return '<h3>No active DOB violations</h3><p class="note">Dismissed and resolved ones are on the Permits tab.</p>';
+    return `<h3>${n} active DOB violation${n === 1 ? '' : 's'}</h3>${act.length ? '<ul>' + act.slice(0, 8).map(v => '<li><b>' + esc(day(v.issue_date)) + '</b>, ' + esc(v.violation_type || '') + (v.description ? ': ' + esc(String(v.description).slice(0, 140)) : '') + '</li>').join('') + '</ul>' : ''}${!act.length ? '<p class="note">These are older than the 50 newest violation records loaded, so they are not listed here. The Permits tab has the newest records.</p>' : n > Math.min(act.length, 8) ? '<p class="note">Showing the ' + Math.min(act.length, 8) + ' most recent of ' + n + '.</p>' : ''}`;
+  },
+  size(s) {
+    const p = s.p; if (!s.pluto.d.length) return '<p class="empty">The city lot file has no row for this lot.</p>';
+    return `<h3>Lot and building</h3>${dTbl([dRow('Lot area', sqft(p.lotarea)), dRow('Lot frontage', num(p.lotfront) ? Math.round(num(p.lotfront)) + ' ft' : ''), dRow('Lot depth', num(p.lotdepth) ? Math.round(num(p.lotdepth)) + ' ft' : ''), dRow('Building floor area', sqft(p.bldgarea)), dRow('Floors', num(p.numfloors) ? String(num(p.numfloors)) : ''), dRow('Buildings on lot', num(p.numbldgs) ? String(num(p.numbldgs)) : ''), dRow('Year built', num(p.yearbuilt) ? String(num(p.yearbuilt)) : ''), dRow('Building class', esc(p.bldgclass || ''))])}<p class="note">From the city lot file (PLUTO ${esc(p.version || '')}).</p>`;
+  },
+  far(s) {
+    const p = s.p, z = zoning(p); if (!s.pluto.d.length) return '<p class="empty">The city lot file has no row for this lot.</p>';
+    return `<h3>Rough room to build</h3>${dTbl([dRow('Zoning', esc([p.zonedist1, p.zonedist2, p.overlay1, p.spdist1].filter(Boolean).join(', '))), dRow('Max FAR, residential', far(p.residfar)), dRow('Max FAR, commercial', far(p.commfar)), dRow('Max FAR, community facility', far(p.facilfar)), dRow('Allowed floor area', sqft(num(p.lotarea) * Math.max(num(p.residfar), num(p.commfar)))), dRow('Built', sqft(p.bldgarea)), dRow('Left', sqft(z.left))])}<p class="note">Lot area times the higher of the residential and commercial limits, minus what is built. Bonuses, special districts, landmarks and air rights can change this a lot, so treat it as a first look.</p>`;
+  }
+};
 const monYr = v => { const s = day(v); return s.replace(/ \d+,/, ''); };
 function lienLine(s) {
   const L = s.lien.d; if (!L.length) return '';
@@ -436,7 +506,20 @@ function renderPanel() { if (state) $('panel').innerHTML = PANELS[tab](state); }
 $('tabs').addEventListener('click', e => { const b = e.target.closest('button[data-k]'); if (!b) return; tab = b.dataset.k; renderTabs(); renderPanel(); });
 $('tabs').addEventListener('keydown', e => { if (!/Arrow(Left|Right)/.test(e.key)) return; const i = TABS.findIndex(t => t[0] === tab), n = (i + (e.key === 'ArrowRight' ? 1 : TABS.length - 1)) % TABS.length; tab = TABS[n][0]; renderTabs(); renderPanel(); $('t-' + tab).focus(); });
 $('panel').addEventListener('click', e => { if (e.target.classList.contains('reload') && state) { load(state.P.bbl, state.label); return; } if (e.target.id === 'newsRetry' && state) { state.news = null; renderPanel(); loadNews(); } });
-$('lot').addEventListener('click', e => { if (e.target.classList.contains('reload') && state) load(state.P.bbl, state.label); });
+$('lot').addEventListener('click', e => { if (e.target.classList.contains('reload') && state) { load(state.P.bbl, state.label); return; } if (e.target.closest('a,button')) return; const f = e.target.closest('.fact[data-k]'); if (f) toggleFact(f); });
+$('lot').addEventListener('keydown', e => { const f = e.target.closest && e.target.closest('.fact[data-k]'); if (f && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); toggleFact(f); } });
+// Open one box's detail right under its row, or close it. No animation, so it is instant.
+function toggleFact(f) {
+  const grid = f.parentElement, open = f.getAttribute('aria-expanded') === 'true';
+  grid.querySelectorAll('.detail').forEach(x => x.remove());
+  grid.querySelectorAll('.fact[aria-expanded=true]').forEach(x => x.setAttribute('aria-expanded', 'false'));
+  if (open) return;
+  const facts = [...grid.querySelectorAll('.fact')], i = facts.indexOf(f);
+  const cols = getComputedStyle(grid).gridTemplateColumns.split(' ').filter(Boolean).length || 1;
+  const end = facts[Math.min(facts.length - 1, Math.floor(i / cols) * cols + cols - 1)];
+  const box = document.createElement('div'); box.className = 'detail'; box.id = 'detail-' + f.dataset.k; box.innerHTML = DETAILS[f.dataset.k] || '';
+  end.after(box); box.scrollIntoView({block: 'nearest'}); f.setAttribute('aria-expanded', 'true'); f.setAttribute('aria-controls', box.id);
+}
 $('alts').addEventListener('click', e => { const b = e.target.closest('button[data-b]'); if (b) load(b.dataset.b, b.dataset.l); });
 
 $('f').addEventListener('submit', async e => {
@@ -461,7 +544,25 @@ else $('samples').innerHTML = ['63-86 Wetherole St, Queens', '120 Broadway, Manh
 $('samples').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; if (b.dataset.b) { const x = SNAP.samples.find(y => y.bbl === b.dataset.b); load(x.bbl, x.label); } else { $('q').value = b.dataset.t; $('f').requestSubmit(); } });
 
 // Pointing: GPS fix + compass heading of the rear camera, project a point ahead, list the lots nearest that point
-let heading = null, uncal = false, tilt = null;
+let heading = null, uncal = false, tilt = null, sensing = false, fix = null, watchId = null, lastPaint = 0, hudHold = 0, geoDenied = false;
+const hud = t => { hudHold = Date.now() + 8000; $('hud').textContent = t; }; // messages from Identify stay up; the live status waits
+const hdgHist = []; // recent headings, to tell a steady aim from a swinging one
+const GOOD_ACC = 25, UPRIGHT = b => b >= 45 && b <= 135;
+const spread = () => { if (hdgHist.length < 3) return 999; const r = hdgHist.map(x => x.h), m = r[r.length - 1]; return Math.max(...r.map(h => Math.abs(((h - m + 540) % 360) - 180))) * 2; };
+// Viewfinder colour: green only when GPS is tight, the compass reads and holds steady, and the phone is upright. It says the aim is good, not that the building is recognised.
+function vfStatus() {
+  const vf = $('vf'); if (!sensing) { vf.classList.remove('vf-ok', 'vf-bad'); return; }
+  const now = Date.now(); if (now - lastPaint < 150) return; lastPaint = now;
+  let why = '';
+  if (geoDenied) why = 'Location access was denied, so I cannot place you. Allow it in your browser settings';
+  else if (!fix || now - fix.timestamp > 5000) why = 'Waiting for GPS';
+  else if (fix.coords.accuracy > GOOD_ACC) why = 'GPS is rough here (±' + Math.round(fix.coords.accuracy) + ' m). Step out from tall buildings';
+  else if (heading == null) why = uncal ? 'Compass needs calibrating: move the phone in a figure 8' : 'Waiting for the compass';
+  else if (tilt == null || !UPRIGHT(tilt)) why = 'Hold the phone upright, camera facing the building';
+  else if (spread() > 10) why = 'Hold steady';
+  vf.classList.toggle('vf-ok', !why); vf.classList.toggle('vf-bad', !!why);
+  if (now > hudHold) $('hud').textContent = why ? why : 'Steady aim: GPS ±' + Math.round(fix.coords.accuracy) + ' m, heading ' + Math.round(heading) + '°. Tap Identify';
+}
 const DECL = -12.8; // magnetic declination in NYC (degrees, west negative); phone compasses point to magnetic north
 const trueHdg = h => (h + DECL + 360) % 360;
 function rearHeading(a, b, g) { // W3C DeviceOrientation spec: direction the back of the phone faces, clockwise from north
@@ -473,6 +574,8 @@ function onOrient(e) {
   if (e.beta != null) tilt = e.beta;
   if (e.webkitCompassHeading != null) { uncal = e.webkitCompassAccuracy != null && e.webkitCompassAccuracy < 0; heading = uncal ? null : trueHdg(e.webkitCompassHeading); }
   else if ((e.absolute || e.type === 'deviceorientationabsolute') && e.alpha != null && e.beta != null && e.gamma != null) heading = trueHdg(rearHeading(e.alpha, e.beta, e.gamma));
+  if (heading != null) { const now = Date.now(); hdgHist.push({h: heading, t: now}); while (hdgHist.length && now - hdgHist[0].t > 1000) hdgHist.shift(); }
+  if (sensing) { vfStatus(); return; }
   if (heading != null) $('hud').textContent = 'Heading ' + Math.round(heading) + '°. Hold the phone upright, aim and tap Identify';
   else if (uncal) $('hud').textContent = 'Compass needs calibrating: move the phone in a figure 8';
 }
@@ -484,32 +587,45 @@ if (SNAP) {
 } else {
   $('aimNote').textContent = 'On a phone, allow location and motion, hold it upright in portrait, and set the distance to the building. I list the closest lots so you can confirm the right one.';
   let listening = false;
+  const listen = async () => {
+    if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') { const r = await DeviceOrientationEvent.requestPermission(); if (r !== 'granted') throw new Error('motion access was denied'); }
+    if (!listening) { addEventListener('deviceorientationabsolute', onOrient); addEventListener('deviceorientation', onOrient); listening = true; return true; }
+    return false;
+  };
+  const stopSensing = () => { sensing = false; if (watchId != null) navigator.geolocation.clearWatch(watchId); watchId = null; vfStatus(); };
   $('camBtn').addEventListener('click', async () => {
     const v = $('cam');
-    if (!v.hidden) { v.srcObject?.getTracks().forEach(t => t.stop()); v.hidden = true; $('street').style.display = ''; return; }
+    if (!v.hidden) { v.srcObject?.getTracks().forEach(t => t.stop()); v.hidden = true; $('street').style.display = ''; stopSensing(); $('hud').textContent = 'Aim the crosshair at a building'; return; }
+    stopSensing();
+    // Ask for motion first: on iPhone that prompt only works straight from the tap
+    let motionErr = '';
+    try { await listen(); } catch (err) { motionErr = err.message; }
     try { if (!navigator.mediaDevices?.getUserMedia) throw new Error('this browser does not offer the camera here'); v.srcObject = await navigator.mediaDevices.getUserMedia({video: {facingMode: 'environment'}, audio: false}); v.hidden = false; $('street').style.display = 'none'; await v.play(); }
-    catch (err) { $('aimNote').textContent = 'Camera not available: ' + err.message; }
+    catch (err) { v.srcObject?.getTracks().forEach(t => t.stop()); v.hidden = true; $('street').style.display = ''; $('aimNote').textContent = 'Camera not available: ' + err.message; return; }
+    if (motionErr) { $('hud').textContent = 'Could not read the compass: ' + motionErr + '.'; $('vf').classList.add('vf-bad'); return; }
+    sensing = true; fix = null; geoDenied = false; hudHold = 0; lastPaint = 0; vfStatus();
+    if (navigator.geolocation) watchId = navigator.geolocation.watchPosition(pos => { fix = pos; lastPaint = 0; vfStatus(); }, er => { if (er.code === 1) geoDenied = true; lastPaint = 0; vfStatus(); }, {enableHighAccuracy: true, maximumAge: 0, timeout: 20000});
   });
   $('aimBtn').addEventListener('click', async () => {
     try {
-      if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') { const r = await DeviceOrientationEvent.requestPermission(); if (r !== 'granted') throw new Error('motion access was denied'); }
-      if (!listening) { addEventListener('deviceorientationabsolute', onOrient); addEventListener('deviceorientation', onOrient); listening = true; await new Promise(r => setTimeout(r, 700)); }
+      if (await listen()) await new Promise(r => setTimeout(r, 700));
       // Read the aim now, while the phone is still pointed, not after the GPS fix
       const h = heading, b0 = tilt, my = ++seq;
       if (h != null && b0 != null && (b0 < 45 || b0 > 135)) throw new Error('hold the phone upright, screen facing you, camera facing the building, then tap again');
       if (!navigator.geolocation) throw new Error('this browser does not share location');
-      $('hud').textContent = 'Getting your location...';
-      const pos = await new Promise((ok, no) => navigator.geolocation.getCurrentPosition(ok, er => no(new Error(er.code === 1 ? 'location access was denied' : 'no GPS fix, try again outside')), {enableHighAccuracy: true, timeout: 15000, maximumAge: 0}));
+      hud('Getting your location...');
+      // Use the live camera fix if it is fresh and tight; otherwise ask for a new one
+      const pos = fix && Date.now() - fix.timestamp < 5000 && fix.coords.accuracy <= GOOD_ACC ? fix : await new Promise((ok, no) => navigator.geolocation.getCurrentPosition(ok, er => no(new Error(er.code === 1 ? 'location access was denied' : 'no GPS fix, try again outside')), {enableHighAccuracy: true, timeout: 15000, maximumAge: 0}));
       const {latitude: la, longitude: lo, accuracy} = pos.coords;
       const note = h == null ? (uncal ? 'Compass not calibrated, so these are the lots where you stand. ' : 'No compass reading, so these are the lots where you stand. ') : '';
       const [tl, tn] = h == null ? [la, lo] : project(la, lo, h, +$('dist').value);
-      $('hud').textContent = note + 'Finding the lot...';
+      hud(note + 'Finding the lot...');
       const list = await nearby(tl, tn);
       if (my !== seq) return;
-      $('hud').textContent = note + 'GPS ±' + Math.round(accuracy) + ' m' + (h != null ? ', heading ' + Math.round(h) + '°' : '') + '. Closest: ' + list[0].label + (accuracy > 30 ? '. GPS is rough here, check the pick' : '');
+      hud(note + 'GPS ±' + Math.round(accuracy) + ' m' + (h != null ? ', heading ' + Math.round(h) + '°' : '') + '. Picked ' + list[0].label + (list[0].la ? ', ' + dm(la, lo, list[0].la, list[0].lo) + ' m from you. Check the map pin' : '') + (accuracy > 30 ? '. GPS is rough here, check the pick' : ''));
       showAlts(list.slice(1, 4), 'Not it? Nearby lots');
       load(list[0].bbl, list[0].label);
-    } catch (err) { $('hud').textContent = 'Could not point: ' + err.message + '.'; }
+    } catch (err) { hud('Could not point: ' + err.message + '.'); }
   });
 }
 $('mode').innerHTML = SNAP
