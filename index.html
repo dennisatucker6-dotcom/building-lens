@@ -211,7 +211,7 @@ async function load(bbl, label) {
     L('legals', condo ? (units.length ? q('8h5j-fqxa', {'$select': 'document_id,lot', ...bq, '$where': 'lot in(' + N(units.map(u => u.lot)) + ") AND document_id < 'A'", '$order': 'document_id DESC', '$limit': 600}) : null) : q('8h5j-fqxa', {'$select': 'document_id,lot', ...bq, lot: P.lot, '$limit': 1000})),
     L('charges', parids.length ? q('scjx-j6np', {'$select': 'parid,code,due_date,sum_liab,sum_coll,sum_int,sum_bal,extractdt', '$where': 'parid in(' + S(parids) + ')' + (condo ? ' AND sum_bal::number > 0' : ''), '$order': 'extractdt DESC', '$limit': condo ? 5000 : 400}) : null),
     L('assess', parids.length ? q('8y4t-faws', {'$select': 'parid,year,period,curmkttot,curacttot,curtxbtot,curtaxclass,bldg_class,owner', '$where': 'parid in(' + S(parids) + ')', '$order': 'year DESC,period DESC', '$limit': condo ? parids.length * 4 : 1}) : null),
-    L('lien', q('9rz4-mjek', {'$select': 'month,cycle,water_debt_only,lot', ...bq, '$where': 'lot in(' + N(allLots) + ')', '$order': 'month DESC', '$limit': 12})),
+    L('lien', q('9rz4-mjek', {'$select': 'month,cycle,water_debt_only,lot', ...bq, '$where': 'lot in(' + N(allLots) + ')', '$order': 'month DESC', '$limit': condo ? 1000 : 50})),
     L('dobnow', q('rbx6-tga4', {'$select': 'job_filing_number,work_type,permit_status,approved_date,issued_date,expired_date,job_description,estimated_job_costs,owner_business_name,owner_name,applicant_business_name', '$where': 'bbl in(' + S(lots.map(l => P.boro + pad(P.block, 5) + pad(l, 4))) + ')', '$order': 'issued_date DESC', '$limit': 100})),
     L('bis', q('ipu4-2q9a', {'$select': 'job__,job_type,permit_status,issuance_date,owner_s_business_name,permittee_s_business_name,permittee_s_phone__', borough: BORO[P.boro], block: pad(P.block, 5), '$where': 'lot in(' + S(lots.map(l => pad(l, 5))) + ')', '$order': 'dobrundate DESC', '$limit': 50})),
     L('viol', q('3h2n-5cm9', {'$select': 'issue_date,violation_type,violation_category,description', boro: P.boro, '$where': "block in('" + P.block + "','" + pad(P.block, 5) + "') AND lot in(" + S(lots.flatMap(l => [String(l), pad(l, 5), pad(l, 4)])) + ')', '$order': 'issue_date DESC', '$limit': 50})),
@@ -232,6 +232,8 @@ async function load(bbl, label) {
   const hpdcontacts = regId && /^\d+$/.test(regId) ? await L('hpdcontacts', q('feu5-w2e2', {'$select': 'type,corporationname,firstname,lastname,businesscity,businessstate', registrationid: regId})) : {ok: true, d: []};
   if (my !== seq) return;
   let assess = assess0;
+  let charges1 = charges, legals1 = legals;
+  if (condo && !condo.ok) { const f = {ok: false, d: [], e: 'the condo unit list did not load: ' + condo.e}; charges1 = f; legals1 = f; assess = f; }
   if (condo && assess0.d.length) {
     const seenP = new Set(), latest = [];
     for (const r of assess0.d) { if (seenP.has(r.parid)) continue; seenP.add(r.parid); latest.push(r); }
@@ -240,7 +242,7 @@ async function load(bbl, label) {
   }
   const p = pluto.d[0] || {};
   const unitByLot = new Map(units.map(u => [u.lot, u.unit]));
-  state = {P, label: label || p.address || P.bbl, p, pluto, legals, master, parties, charges, assess, lien, dobnow, bis, viol, violc, hpdreg, hpdcontacts, news: null, condo, units, docLot, unitByLot};
+  state = {P, label: label || p.address || P.bbl, p, pluto, legals: legals1, master: condo && !condo.ok ? legals1 : master, parties, charges: charges1, assess, lien, dobnow, bis, viol, violc, hpdreg, hpdcontacts, news: null, condo, units, docLot, unitByLot};
   document.body.classList.remove('busy');
   renderLot(); renderTabs(); renderPanel(); loadNews();
 }
@@ -266,8 +268,9 @@ function renderLot() {
   if (!s.pluto.ok && !s.pluto.d.length) { $('lot').innerHTML = '<p class="err">Could not reach PLUTO: ' + esc(s.pluto.e) + '</p>'; return; }
   const condoLine = c ? (c.units.length
       ? `<p class="note" style="margin:0 0 12px"><b>Condominium${c.name ? ' (' + esc(c.name) + ')' : ''}, ${c.units.length} unit lots.</b> This is the building's billing lot, so deeds, values and tax bills below are pulled from the units${s.units.length < c.units.length ? ' (first ' + s.units.length + ' units only)' : ''}.</p>`
-      : `<p class="err" style="margin:0 0 12px">This is a condominium billing lot, but the unit list did not load (${esc(c.e)}). Deeds, values and taxes sit on the units, so the figures below are incomplete.</p>`) : '';
-  const deedTxt = d ? esc(day(d.document_date)) + ', ' + usd(d.document_amt) + (c && unitOf(s, d.document_id) ? ' (unit ' + esc(unitOf(s, d.document_id)) + ')' : '') : (s.master.ok ? 'None on file' : 'Not loaded');
+      : `<p class="err" style="margin:0 0 12px">This is a condominium billing lot, but the unit list did not load (${esc(c.e)}). Deeds, values and taxes sit on the units, so the figures below are incomplete. <button type="button" class="ghost reload">Try again</button></p>`) : '';
+  const referee = d && s.parties.d.some(x => x.document_id === d.document_id && x.party_type === '1' && /REFEREE/i.test(x.name || ''));
+  const deedTxt = d ? esc(day(d.document_date)) + ', ' + usd(d.document_amt) + (c && unitOf(s, d.document_id) ? ' (unit ' + esc(unitOf(s, d.document_id)) + ')' : '') + (referee ? '<br><span class="flag">Foreclosure sale by a court referee</span>' : '') : (s.master.ok ? 'None on file' : 'Not loaded');
   $('lot').innerHTML = `<p class="addr">${esc(s.label)}</p>
   <p class="bbl">BBL ${esc(P.bbl)} · ${esc(BORO[P.boro])} block ${P.block}, lot ${P.lot}${p.zonedist1 ? ' · ' + esc(p.zonedist1) : ''}</p>${condoLine}
   <div class="facts">
@@ -276,18 +279,18 @@ function renderLot() {
     <div class="fact"><b>Past-due city charges${c ? ', all units' : ''}</b><span class="${t.past > 0 ? 'flag' : 'good'}">${s.charges.ok ? (t.rows.length ? usd(t.past) : 'None listed') : 'Not loaded'}</span></div>
     <div class="fact"><b>Open DOB violations</b><span class="${activeViol(s) ? 'flag' : 'good'}">${s.violc.ok || s.viol.ok ? activeViol(s) : 'Not loaded'}</span></div>
     <div class="fact"><b>Lot / built</b><span>${sqft(p.lotarea)} / ${sqft(p.bldgarea)}</span></div>
-    <div class="fact"><b>Unused floor area (rough)</b><span>${sqft(z.left)}</span></div>
+    <div class="fact"><b>Unused floor area (rough)</b><span>${sqft(z.left)}</span>${!num(p.bldgarea) && (s.dobnow.d.length || s.bis.d.length) ? '<small class="note" style="display:block">The city lot file says nothing is built, but DOB has permits here, so a building may stand. Check before relying on this.</small>' : ''}</div>
   </div>
   ${SNAP && SNAP.data[P.bbl]?.read ? '<p class="note" style="margin:14px 0 0"><b>My read:</b> ' + esc(SNAP.data[P.bbl].read) + '</p>' : ''}
   ${lienLine(s)}
   ${!s.pluto.d.length ? '<p class="err" style="margin:14px 0 0">The city lot file (PLUTO) has no row for this lot, so size and zoning are missing.</p>' : ''}
-  ${[s.pluto, s.legals, s.master, s.charges, s.assess, s.violc].some(r => !r.ok) ? '<p class="err" style="margin:14px 0 0">Some records did not load, so a figure above may say Not loaded. <button type="button" class="ghost reload">Try again</button></p>' : ''}`;
+  ${[s.pluto, s.legals, s.master, s.charges, s.assess, s.violc, s.lien].some(r => !r.ok) ? '<p class="err" style="margin:14px 0 0">Some records did not load, so a figure above may say Not loaded. <button type="button" class="ghost reload">Try again</button></p>' : ''}`;
 }
 const monYr = v => { const s = day(v); return s.replace(/ \d+,/, ''); };
 function lienLine(s) {
   const L = s.lien.d; if (!L.length) return '';
-  const c = s.condo, last = monYr(L[0].month) + ', ' + esc(L[0].cycle);
-  if (c) { const us = [...new Set(L.map(r => +r.lot).filter(l => l !== s.P.lot && l !== c.base.lot))];
+  const c = s.condo, last = monYr(L[0].month) + ', ' + L[0].cycle;
+  if (c) { const us = [...new Set(L.map(r => +r.lot).filter(l => Number.isFinite(l) && l !== s.P.lot && l !== c.base.lot))];
     if (us.length) return '<p class="flag" style="margin:14px 0 0;font-weight:700">' + (us.length === 1 ? 'Unit ' + esc(s.unitByLot.get(us[0]) || 'lot ' + us[0]) + ' was' : us.length + ' units were') + ' listed for the city tax lien sale, most recently ' + esc(last) + '</p>'; }
   return '<p class="flag" style="margin:14px 0 0;font-weight:700">Listed for the city tax lien sale, most recently ' + esc(last) + '</p>';
 }
@@ -317,7 +320,7 @@ const PANELS = {
     ${s.condo ? `<p class="note">Most recent recorded documents across the condo's units, newest first.</p>` : ''}
     <p>Owner of record: <b>${esc(s.p.ownername || 'Unknown')}</b>.${s.assess.d[0]?.owner && s.assess.d[0].owner !== s.p.ownername ? ' The assessment roll lists <b>' + esc(s.assess.d[0].owner) + '</b>.' : ''}</p>
     ${failOr(s.legals) || failOr(s.master) || tbl(s.condo ? ['Date', 'Unit', ...heads.slice(1)] : heads, rows, [s.condo ? 3 : 2])}
-    ${other > 0 ? `<p class="note">${other} more recorded documents (tax forms, declarations and similar) ${s.condo ? 'were found on the units' : 'are on this lot'}.</p>` : ''}${app}`;
+    ${other > 0 ? `<p class="note">${other} older or minor recorded documents ${s.condo ? 'on the units' : 'on this lot'} are not shown.</p>` : ''}${app}`;
   },
   tax(s) {
     const t = taxSummary(s), a = s.assess.d[0], c = s.condo;
@@ -325,9 +328,10 @@ const PANELS = {
     ${c ? `<p class="note">Condo: figures are summed across ${a?.n ? a.n : s.units.length} unit lots.</p>` : ''}
     ${a ? `<p>FY${esc(a.year)} ${c ? 'DOF condo value (DOF values condos as if they were rentals, so this is usually far below what the units would sell for)' : 'market value'} <b>${usd(a.curmkttot)}</b>, assessed ${usd(a.curacttot)}, taxable ${usd(a.curtxbtot)}, tax class${c && String(a.curtaxclass).includes(',') ? 'es' : ''} ${esc(a.curtaxclass)}.</p>` : (s.assess.ok ? '<p class="empty">No assessment on file for this lot.</p>' : '')}
     ${t.rows.length ? `<p>Past due: <b class="${t.past ? 'flag' : 'good'}">${usd(t.past)}</b>. Total open balance including bills not yet due: ${usd(t.total)}.</p>` : (s.charges.ok ? '<p class="empty">No open charges listed (city-owned and exempt lots usually show none).</p>' : '')}
-    ${t.rows.length ? '<p class="note">Past-due bills are listed first.</p>' : ''}${failOr(s.charges) || tbl(c ? ['Due', 'Unit', 'Code', 'Billed', 'Paid', 'Interest', 'Open'] : ['Due', 'Code', 'Billed', 'Paid', 'Interest', 'Open'], t.rows.filter(r => num(r.sum_bal) > 0).sort((a, b) => ((b.due_date < t.asOf) - (a.due_date < t.asOf)) || String(b.due_date).localeCompare(String(a.due_date))).slice(0, 40).map(r => { const row = [esc(day(r.due_date)), esc(r.code), usd(r.sum_liab), usd(r.sum_coll), usd(r.sum_int), usd(r.sum_bal)]; return c ? [row[0], esc(s.unitByLot.get(parseBBL(r.parid).lot) || ''), ...row.slice(1)] : row; }), c ? [3, 4, 5, 6] : [2, 3, 4, 5])}
+    ${(() => { const open = t.rows.filter(r => num(r.sum_bal) > 0), pd = open.filter(r => r.due_date < t.asOf), shownPd = pd.slice(0, 40), hid = pd.length - shownPd.length, hidAmt = pd.slice(40).reduce((x, r) => x + num(r.sum_bal), 0);
+      return (pd.length ? '<p class="note">Past-due bills first, oldest first.' : '<p class="note">') + (open.length > 40 ? ' Showing 40 of ' + open.length + ' open bills.' + (hid > 0 ? ' ' + hid + ' more past-due bills totaling ' + usd(hidAmt) + ' are not shown.' : '') : '') + '</p>'; })()}${failOr(s.charges) || tbl(c ? ['Due', 'Unit', 'Code', 'Billed', 'Paid', 'Interest', 'Open'] : ['Due', 'Code', 'Billed', 'Paid', 'Interest', 'Open'], t.rows.filter(r => num(r.sum_bal) > 0).sort((a, b) => { const pa = a.due_date < t.asOf, pb = b.due_date < t.asOf; return (pb - pa) || (pa ? String(a.due_date).localeCompare(String(b.due_date)) : String(b.due_date).localeCompare(String(a.due_date))); }).slice(0, 40).map(r => { const row = [esc(day(r.due_date)), esc(r.code), usd(r.sum_liab), usd(r.sum_coll), usd(r.sum_int), usd(r.sum_bal)]; return c ? [row[0], esc(s.unitByLot.get(parseBBL(r.parid).lot) || ''), ...row.slice(1)] : row; }), c ? [3, 4, 5, 6] : [2, 3, 4, 5])}
     <p class="note">Codes are DOF's own; CHG is the property tax line. A lot can owe water and sewer charges too, which are billed separately.</p>
-    <h2>Tax lien sale list</h2><p class="note">A listing means the lot owed the city money when that list came out. It may have been paid since.</p>${failOr(s.lien) || tbl(c ? ['Month', 'Unit', 'Notice', 'Water debt only'] : ['Month', 'Notice', 'Water debt only'], s.lien.d.map(r => { const row = [esc(day(r.month)), esc(r.cycle), esc(r.water_debt_only)]; return c ? [row[0], esc(s.unitByLot.get(+r.lot) || (+r.lot === s.P.lot ? 'billing lot' : 'lot ' + r.lot)), ...row.slice(1)] : row; }))}`;
+    <h2>Tax lien sale list</h2><p class="note">A listing means the lot owed the city money when that list came out. It may have been paid since.${s.lien.d.length > 20 ? ' Showing the 20 most recent of ' + s.lien.d.length + ' listings.' : ''}</p>${failOr(s.lien) || tbl(c ? ['Month', 'Unit', 'Notice', 'Water debt only'] : ['Month', 'Notice', 'Water debt only'], s.lien.d.slice(0, 20).map(r => { const row = [esc(day(r.month)), esc(r.cycle), esc(r.water_debt_only)]; return c ? [row[0], esc(s.unitByLot.get(+r.lot) || (+r.lot === s.P.lot ? 'billing lot' : 'lot ' + r.lot)), ...row.slice(1)] : row; }))}`;
   },
   dob(s) {
     const seen = new Set(), now = s.dobnow.d.slice().sort((a, b) => String(b.issued_date || '').localeCompare(String(a.issued_date || ''))).filter(r => { const k = r.job_filing_number + r.work_type; if (seen.has(k)) return false; seen.add(k); return true; });
@@ -414,7 +418,7 @@ $('f').addEventListener('submit', async e => {
   $('lot').innerHTML = '<p class="empty">Finding ' + esc(text) + '...</p>';
   try {
     const list = await geocode(text); if (my !== seq) return;
-    if (!sameAddress(text, list[0])) { showAlts(list.slice(0, 4), 'Did you mean'); $('lot').innerHTML = '<p class="err">I could not find that exact address in NYC. Tap one of the matches above if it is the right one, or add the borough.</p>'; return; }
+    if (!sameAddress(text, list[0])) { document.body.classList.remove('busy'); showAlts(list.slice(0, 4), 'Did you mean'); $('lot').innerHTML = '<p class="err">I could not find that exact address in NYC. Tap one of the matches above if it is the right one, or add the borough.</p>'; return; }
     showAlts(list.slice(1, 4), 'Not it? Other matches'); load(list[0].bbl, list[0].label);
   }
   catch (err) { if (my === seq) $('lot').innerHTML = '<p class="err">' + esc(err.message) + '</p>'; }
